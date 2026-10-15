@@ -1,0 +1,13 @@
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "method": "orderbook_getOrders",
+  "params": [
+    {
+      "maker": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "live",
+      "limit": 50,
+      "sort": "desc"
+    }
+  ]
+}

@@ -2,6 +2,8 @@
 *
 !src/
 !src/**
+!crates/
+!crates/**
 !Cargo.toml
 !Cargo.lock
 !rust-toolchain.toml

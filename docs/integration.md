@@ -1,8 +1,11 @@
 # Relay, Porto, and Book integration review
 
-This review describes the local source inspected for Book's configuration example.
-Book itself still contains an empty entry point; the behavior below belongs to the
-reference projects and defines the intended integration, not implemented features.
+This document records the earlier review of Better Infra's Relay-backed operator
+for the proposed YAML configuration. Book now contains the **Grid Rust order book**,
+whose behavior differs: PostgreSQL storage, direct operator transactions, and a
+trader-executed LMSR backstop permit. See [the migration review](migration.md) and
+[the implemented service](service.md). The request flow below describes Better
+Infra, not Book's current settlement path.
 
 ## Request flow
 
@@ -83,7 +86,7 @@ policy override belongs in this example configuration.
 
 ## Two existing implementations
 
-| Concern | Better Infra TypeScript operator (Book reference) | Grid Rust `grid-orderbook` |
+| Concern | Better Infra TypeScript operator (earlier proposal) | Grid Rust order book (now imported into Book) |
 | --- | --- | --- |
 | Configuration | Environment plus generated contract registry | CLI/environment; not this YAML |
 | Persistence | Synced JSONL event log | PostgreSQL order/settlement ledger |

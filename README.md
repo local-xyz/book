@@ -1,116 +1,89 @@
 # Book
 
-An order book service scaffold for LocalProtocol, intended to expose the
-`orderbook_*` JSON-RPC interface used by the Better Infra SDK and settle matches
-through Porto and [Relay](https://github.com/local-xyz/relay).
+A prediction-market order book extracted from Grid. Book accepts signed Exchange
+orders over HTTP JSON-RPC, matches them by price and arrival time, stores orders
+and settlements in PostgreSQL, and submits settlement transactions to the chain.
 
-**Status:** only the Rust project scaffold exists. `book.example.yaml` specifies
-configuration for the intended service; there is no YAML loader, HTTP server,
-matching engine, storage implementation, or settlement worker in this repository
-yet. The binary currently exits immediately.
+The migration preserves Grid's matching, admission, cancellation, settlement
+recovery, and optional LMSR backstop behavior. The operator signs transactions
+locally. Porto can supply ERC-1271 trader signatures; Book does not send its
+settlements through Relay. The backstop returns a policy permit for the trader
+to execute the pool leg.
 
-## Running
+## Run
 
-### Prerequisites
-
-The reference deployment in `localxyz-better-infra` is configured to provide:
-
-- A chain with the account, market, oracle, and LMSR contracts deployed and seeded.
-- Relay connected to that same chain, with the account contracts and fee tokens configured.
-- An operator account authorized by `Exchange.isOperator` and delegated to the account proxy.
-- Funded trader accounts with collateral/position approvals for the Exchange.
-- For hybrid routing, funded and active binary LMSR pools and a separate policy signing key.
-- Writable storage for an append-only event log whose lifetime matches the chain state.
-
-The reference operator requires `eth_simulateV1` at its chain endpoint. Relay has
-its own chain requirements; see [Relay's prerequisites](https://github.com/local-xyz/relay#prerequisites).
-
-### Configuration
-
-See [`book.example.yaml`](book.example.yaml) for the local single-chain example
-and [configuration notes](docs/configuration.md) for every field and its source.
-It follows Relay's `server` and `chains` layout, with Book-specific contract,
-storage, and settlement inputs. Local endpoints and addresses come from Better
-Infra's Compose and contract deployment files. A read-only check found that the
-running local snapshot does not have code at those recorded contract addresses;
-see the [verification limits](docs/integration.md#verification-limits).
-
-Prepare an ignored local copy:
+Book requires PostgreSQL, an Ethereum RPC endpoint, a deployed Exchange, and a
+funded operator key authorized by that Exchange. Put the hexadecimal private key
+in a file readable only by the service user.
 
 ```sh
-cp book.example.yaml book.yaml
+cargo run --locked --bin book -- --help
 ```
 
-This does not start a service. No `--config`, `--config-only`, or environment
-configuration flags are implemented in Book yet. The intended convention is a
-`book.yaml` file for public configuration and injected environment variables for
-signing keys, following Relay's separation of settings and secrets.
-
-### Porto integration
-
-Porto signs account calls and routes `wallet_*` and `account_*` requests to Relay.
-Better Infra layers an order book transport into the public chain transport so
-`orderbook_*` requests reach its operator. Ordinary chain reads still reach the
-node. The operator matches signed orders, builds settlement calls, and submits
-signed intents through Relay; Relay handles transaction gas and broadcast.
-
-See [the integration review](docs/integration.md) for the request flow, contract
-requirements, and differences from Grid's existing Rust order book service.
-
-## Testing
-
-The scaffold can be built and checked with the pinned Rust toolchain:
+Supply `ORDERBOOK_DATABASE_URL`, `ORDERBOOK_RPC_URL`, `ORDERBOOK_CHAIN_ID`,
+`ORDERBOOK_EXCHANGE`, and `ORDERBOOK_OPERATOR_KEY_FILE`, then run:
 
 ```sh
-make build
-make fmt-check
-make lint
+make run
 ```
 
-`make test` is available, but there are no application tests yet. A successful
-build does not establish order submission, configuration loading, or settlement.
+The default listener is `127.0.0.1:8548`. See [configuration and protocol](docs/service.md)
+for flags, environment variables, RPC methods, operational requirements, and schema
+upgrades. `book.example.yaml` remains an unimplemented proposal for the earlier
+Relay-backed design; the imported service accepts CLI arguments and environment
+variables, not that YAML. See [configuration status](docs/configuration.md).
 
-## Contract builds and releases
+## Code layout
 
-Book follows Relay's `tests/account` pattern: contract sources are Git submodules
-under `tests/`, pinned to exact commits. Account matches Relay `v0.1.1`; markets,
-oracle, LMSR, and shared deployment tooling start from Better Infra's recorded
-pins. These are build inputs, not a certified settlement-compatible release set.
+- `src/`: the `book` executable, CLI, logging, metrics, and shutdown handling.
+- `crates/orderbook`: deterministic matching engine (`book-core`).
+- `crates/orderbook-types`: signed orders, matching types, and amount units (`book-types`).
+- `crates/orderbook-service`: admission, JSON-RPC, PostgreSQL migrations, direct
+  settlement, recovery, and LMSR permits (`book-service`).
+- `tests/`: pinned contract source submodules, following Relay's fixture pattern.
+
+See [the migration review](docs/migration.md) for provenance, retained behavior,
+and the adaptations to the separate contract repositories.
+
+## Development and contract tests
+
+Use Rust 1.95.0 and Foundry v1.8.5 (with `forge` and `anvil` on PATH).
 
 ```sh
-git clone https://github.com/local-xyz/book.git
-cd book
-# For an existing checkout:
 make contracts-init
-# Install Foundry v1.8.5 and put its binaries on PATH first.
 make contracts
+make pr
+make test-abi
 ```
 
-`make contracts` builds each repository with its own Foundry configuration and
-writes artifacts into `tests/<repository>/out/`. It rejects changed or uninitialized
-pins and local contract edits. Private repositories require GitHub read access.
-`make contracts-init` uses HTTPS for nested GitHub SSH URLs without changing your
-Git configuration or the upstream files. Initialization does not advance pins to
-remote branches. Preserve local edits before updating submodules.
+`make pr` checks formatting, Clippy, and the default workspace tests. Database and
+chain tests are explicitly ignored in that default run. To run them, create a
+**disposable** PostgreSQL database and use a role with `CREATEDB` permission:
 
-The ordinary Rust/Docker build does not compile contracts. No separate contract
-artifact releases are required. Book still has no binding generator, deployment
-harness, settlement tests, or release automation. See [the contract release
-protocol](docs/contract-releases.md) for the selected pins and update procedure.
+```sh
+ORDERBOOK_TEST_DATABASE_URL=postgres://book_test@127.0.0.1:5432/book_test \
+  make test-integration
+```
 
-## Deploying
+Storage tests drop and recreate the test database's `orderbook` schema. Chain
+tests start their own Anvil instances and create isolated databases. Never point
+this command at an application database. Contract artifacts are built locally;
+no contract release download is needed. Private submodules require GitHub access.
+See [contract pins and updates](docs/contract-releases.md).
 
-The Dockerfile builds the `book` executable with the `release` profile by default.
-It currently packages the same empty entry point and is not a runnable service.
-There is no Book image publishing workflow or deployed Book endpoint yet.
+## Docker
 
-When the runtime is implemented, use the container endpoints in the configuration
-notes, bind the server to `0.0.0.0`, inject signing keys separately, and retain
-storage with the corresponding chain state. Contract addresses must be generated
-from that environment's deployment files; the example addresses are local only.
+```sh
+docker build -t book:local .
+```
+
+The image packages the Rust service and embedded SQL migrations. Provide the
+runtime environment above, mount the operator key file, and set
+`ORDERBOOK_LISTEN_ADDRESS=0.0.0.0:8548` to expose its listener. PostgreSQL and the
+chain are external services. Contract sources are test/build inputs and are not
+included in the runtime image. No image has been published by this migration.
 
 ## License
 
-MIT OR Apache-2.0; see [LICENSE-MIT](LICENSE-MIT) and
-[LICENSE-APACHE](LICENSE-APACHE). The project scaffold retains the copied upstream
-license notices.
+MIT OR Apache-2.0; see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+Contract submodules retain their own licenses.

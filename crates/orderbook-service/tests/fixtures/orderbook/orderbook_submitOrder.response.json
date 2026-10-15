@@ -1,0 +1,52 @@
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "entry": {
+      "expiration": 1700003600,
+      "hash": "0xabababababababababababababababababababababababababababababababab",
+      "order": {
+        "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "maker": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "makerAmount": "0x989680",
+        "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "salt": "0x7",
+        "side": "sell",
+        "signature": "0x2222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
+        "signatureType": "erc1271",
+        "signer": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "takerAmount": "0x4c4b40",
+        "timestamp": "0x6553f100",
+        "tokenId": "0x1212121212121212121212121212121212121212121212121212121212121200"
+      },
+      "orderType": "gtd",
+      "receivedAt": 1700000001,
+      "remaining": "0x3d0900",
+      "reserved": "0x0",
+      "sequence": 1,
+      "status": "live"
+    },
+    "trades": [
+      {
+        "conditionId": "0x12121212121212121212121212121212121212121212121212121212121212",
+        "makers": [
+          {
+            "address": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "amount": "0x5b8d80",
+            "hash": "0xabababababababababababababababababababababababababababababababab",
+            "kind": "complementary"
+          }
+        ],
+        "sequence": 3,
+        "status": "matched",
+        "taker": {
+          "address": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "amount": "0x2dc6c0",
+          "hash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "timestamp": 1700000002,
+        "transactionHash": "0x3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    ]
+  }
+}

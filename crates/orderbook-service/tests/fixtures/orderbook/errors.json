@@ -1,0 +1,65 @@
+[
+  {
+    "code": -32002,
+    "data": {
+      "rejection": "cancelled"
+    },
+    "message": "cancelled."
+  },
+  {
+    "code": -32002,
+    "data": {
+      "rejection": "duplicate"
+    },
+    "message": "duplicate."
+  },
+  {
+    "code": -32015,
+    "data": {
+      "rejection": "failed"
+    },
+    "message": "failed."
+  },
+  {
+    "code": -32602,
+    "data": {
+      "rejection": "invalid"
+    },
+    "message": "invalid."
+  },
+  {
+    "code": -32002,
+    "data": {
+      "rejection": "matched"
+    },
+    "message": "matched."
+  },
+  {
+    "code": -32002,
+    "data": {
+      "rejection": "pending"
+    },
+    "message": "pending."
+  },
+  {
+    "code": -32003,
+    "data": {
+      "rejection": "unfillable"
+    },
+    "message": "unfillable."
+  },
+  {
+    "code": -32003,
+    "data": {
+      "rejection": "unfunded"
+    },
+    "message": "unfunded."
+  },
+  {
+    "code": -32003,
+    "data": {
+      "rejection": "unmatched"
+    },
+    "message": "unmatched."
+  }
+]

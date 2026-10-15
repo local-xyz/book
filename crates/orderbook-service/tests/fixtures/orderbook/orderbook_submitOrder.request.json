@@ -1,0 +1,25 @@
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "method": "orderbook_submitOrder",
+  "params": [
+    {
+      "expiration": 1700003600,
+      "order": {
+        "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "maker": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "makerAmount": "0x989680",
+        "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "salt": "0x7",
+        "side": "sell",
+        "signature": "0x2222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
+        "signatureType": "erc1271",
+        "signer": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "takerAmount": "0x4c4b40",
+        "timestamp": "0x6553f100",
+        "tokenId": "0x1212121212121212121212121212121212121212121212121212121212121200"
+      },
+      "orderType": "gtd"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "method": "orderbook_submitOrder",
+  "params": [
+    {
+      "backstop": {
+        "slippageBps": 50
+      },
+      "order": {
+        "builder": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "maker": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "makerAmount": "0xb71b00",
+        "metadata": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "salt": "0x8",
+        "side": "buy",
+        "signature": "0x4444444444444444444444444444444444444444444444444444444444444444555555555555555555555555555555555555555555555555555555555555555555",
+        "signatureType": "eoa",
+        "signer": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "takerAmount": "0x1312d00",
+        "timestamp": "0x6553f100",
+        "tokenId": "0x1212121212121212121212121212121212121212121212121212121212121200"
+      },
+      "orderType": "fak"
+    }
+  ]
+}

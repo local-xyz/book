@@ -2,14 +2,15 @@
 
 Repository: https://github.com/local-xyz/book
 
-This is an empty Rust 2024 order book scaffold. The binary entry point is
-`src/bin/book.rs`. No application behavior or dependencies have been added yet.
+Book contains the Rust order book migrated from Grid: a root executable and the
+book-core, book-types, and book-service crates. Preserve the imported protocol,
+SQL migrations, matching rules, and signing domains when changing packaging.
 
-`book.example.yaml` is a configuration specification, not a supported runtime
-format. Keep `README.md`, `docs/configuration.md`, and `docs/integration.md` aligned
-with that status. The intended reference is Better Infra's relay-backed operator;
-do not mix in Grid's direct-transaction/PostgreSQL service configuration. Never
-copy private keys into the example or rename the deployed Exchange signing domain.
+The implemented service uses PostgreSQL and directly signed operator settlement
+transactions. `docs/service.md` documents its CLI/environment configuration.
+`book.example.yaml` is a retained, unimplemented Relay-backed design proposal;
+it is not accepted by this binary. Never put private keys in examples. Run ABI
+and Anvil checks when changing handwritten contract interfaces or signing logic.
 
 Follow `docs/contract-releases.md` when adding contract dependencies or release
 automation: pin the full tested contract set and Relay image, regenerate artifacts
@@ -24,7 +25,9 @@ requirements do not replace pinned contract sources for reproducible tests.
 - `make run` — run the binary.
 - `make fmt` — format Rust source.
 - `make lint` — run Clippy.
-- `make test` — run tests.
+- `make test` — run default workspace tests.
+- `make test-abi` — compare Rust interfaces against pinned contract artifacts.
+- `make test-integration` — run ignored PostgreSQL/Anvil tests with a disposable test database.
 - `make pr` — check formatting, lint, and tests.
 
 Use the toolchain pinned in `rust-toolchain.toml`. Keep changes focused and add

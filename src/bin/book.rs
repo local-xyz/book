@@ -1,3 +1,5 @@
-//! Order book entry point.
+//! Book process entry point.
 
-fn main() {}
+fn main() -> eyre::Result<()> {
+    book::orderbook_main()
+}

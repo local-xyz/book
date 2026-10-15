@@ -1,5 +1,6 @@
 # Minimal single-chain Book configuration specification, following Relay's YAML layout.
-# Book is currently a scaffold: it does not load this file or serve RPC yet.
+# Retained Relay-backed design proposal; the migrated Grid service does not load this file.
+# Its implemented CLI/environment configuration is documented in docs/service.md.
 # Inputs below describe the localxyz-better-infra deployment files, using host endpoints.
 # The running snapshot may differ; see docs/integration.md for the observed mismatch.
 # See docs/configuration.md for field mappings, secrets, and container endpoints.
