@@ -5,6 +5,12 @@ Repository: https://github.com/local-xyz/book
 This is an empty Rust 2024 order book scaffold. The binary entry point is
 `src/bin/book.rs`. No application behavior or dependencies have been added yet.
 
+`book.example.yaml` is a configuration specification, not a supported runtime
+format. Keep `README.md`, `docs/configuration.md`, and `docs/integration.md` aligned
+with that status. The intended reference is Better Infra's relay-backed operator;
+do not mix in Grid's direct-transaction/PostgreSQL service configuration. Never
+copy private keys into the example or rename the deployed Exchange signing domain.
+
 ## Development commands
 
 - `make build` — build the release binary.

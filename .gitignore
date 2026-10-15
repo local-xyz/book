@@ -45,3 +45,6 @@ CLAUDE.local.md
 # direnv
 /.envrc
 .direnv
+
+# Local order book event log
+/data/

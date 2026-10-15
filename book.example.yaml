@@ -1,0 +1,51 @@
+# Minimal single-chain Book configuration specification, following Relay's YAML layout.
+# Book is currently a scaffold: it does not load this file or serve RPC yet.
+# Inputs below describe the localxyz-better-infra deployment files, using host endpoints.
+# The running snapshot may differ; see docs/integration.md for the observed mismatch.
+# See docs/configuration.md for field mappings, secrets, and container endpoints.
+server:
+  address: "127.0.0.1"
+  # Better Infra's operator listens on 9300 internally, published as 19395.
+  # A future host-run Book can use 9300 beside that existing container.
+  port: 9300
+
+storage:
+  # Append-only event log. Keep its lifecycle tied to the chain it describes.
+  path: "./data/book.jsonl"
+
+chains:
+  # Keep one chain per Book process/log in this initial configuration.
+  anvil:
+    chain_id: 31337
+    endpoint: "http://127.0.0.1:18595"
+
+    relay:
+      endpoint: "http://127.0.0.1:19195"
+      # Native ETH for intent fees; distinct from the Exchange's collateral token.
+      fee_token: "0x0000000000000000000000000000000000000000"
+
+    contracts:
+      exchange: "0x26aC428b45dA2049b339e60FF21A745889930D2e"
+      position_manager: "0x653f885eb0061c3dBEE9E547237bFABf7c794C05"
+      collateral_token: "0x74B93BB170674854679c10b042f7F2d6F3693638"
+      combinatorial_module: "0x4542AB107FcF933619b77542f1fB6e1066dc35a9"
+
+    operator:
+      # Expected public address, Anvil account 19. Supply its key separately.
+      address: "0x8626f6940E2eb28930eFb4CeF49B2d1F2C9C1199"
+
+    lmsr:
+      # Existing local managed BinaryLmsr pools used for hybrid routing.
+      # The policy signer is distinct from the operator (Anvil account 9).
+      policy: "0x1E0eea2f57d8A4e3b00794e3970A9eCB3D3C4465"
+      signer: "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720"
+      pools:
+        - "0xFDB3A04FEdA3060539792Cd0ae01237C71B19AC9"
+        - "0x5A92131d894306EB08982E16Ed54d7bB0d7f0Db0"
+        - "0x074FE9eb76Ad8bB8704f37D024ED798ff7642B96"
+      # Read lifetime, slippage and amount limits from the pool/policy on chain.
+
+settlement:
+  # How long an attempt waits before reconciliation takes over; not a cancellation.
+  timeout_ms: 30000
+  polling_interval_ms: 1000
