@@ -5,6 +5,10 @@ by the current binary. Its names follow Relay's snake_case YAML style. Values
 come from Better Infra's operator and deployment configuration unless explicitly
 identified below as new configuration surface.
 
+A release-grade configuration must be generated from the contract pins and
+verified deployment records described in the [contract release protocol](contract-releases.md).
+This initial source-derived example is not a substitute for that build/test chain.
+
 ## Field mapping
 
 `chains.anvil` names the one chain served by this example. The map follows Relay's

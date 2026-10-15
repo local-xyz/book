@@ -11,6 +11,11 @@ with that status. The intended reference is Better Infra's relay-backed operator
 do not mix in Grid's direct-transaction/PostgreSQL service configuration. Never
 copy private keys into the example or rename the deployed Exchange signing domain.
 
+Follow `docs/contract-releases.md` when adding contract dependencies or release
+automation: pin the full tested contract set and Relay image, regenerate artifacts
+and fixtures together, and verify compatibility before publishing. Runtime ABI
+requirements do not replace pinned contract sources for reproducible tests.
+
 ## Development commands
 
 - `make build` — build the release binary.

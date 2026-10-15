@@ -70,6 +70,19 @@ make lint
 `make test` is available, but there are no application tests yet. A successful
 build does not establish order submission, configuration loading, or settlement.
 
+## Contract builds and releases
+
+Book's build and integration tests should pin the account, market, LMSR, oracle,
+and shared deployment repositories as submodules, following Relay's contract pin
+at each service release. Runtime ABI needs alone do not capture this requirement.
+A release must tie those pins to its generated bindings, deployment fixtures,
+selected Relay image, and end-to-end test results.
+
+See [the contract release protocol](docs/contract-releases.md) for how Grid's
+`relay:up` works and the equivalent Book release/update process. These submodules
+and automation are not implemented yet; the current example is not a tested
+release manifest.
+
 ## Deploying
 
 The Dockerfile builds the `book` executable with the `release` profile by default.
