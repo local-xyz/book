@@ -1,0 +1,8 @@
+# Include only files required to build the book binary.
+*
+!src/
+!src/**
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!LICENSE-*
