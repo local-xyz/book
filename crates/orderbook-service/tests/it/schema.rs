@@ -87,8 +87,9 @@ impl OrderBookApiServer for FixtureApi {
     async fn cancel_all(&self, parameters: CancelAllParameters) -> RpcResult<CancelAllResponse> {
         self.reply("cancelAll", parameters)
     }
-    async fn health(&self) -> RpcResult<Health> {
-        Ok(serde_json::from_value(fixture("health", "response")["result"].clone()).unwrap())
+    async fn get_capabilities(&self) -> RpcResult<Capabilities> {
+        Ok(serde_json::from_value(fixture("getCapabilities", "response")["result"].clone())
+            .unwrap())
     }
 }
 
@@ -142,7 +143,7 @@ async fn typescript_fixtures_match_rust_rpc_dispatch_and_wire_types() {
             "cancelOrders",
             "cancelMarket",
             "cancelAll",
-            "health",
+            "getCapabilities",
         ],
     )
     .await;
@@ -182,9 +183,9 @@ async fn backstop_fixtures_match_rust_rpc_dispatch_and_wire_types() {
         assert!(fixture(method, "response")["result"].get("backstop").is_none(), "{method}");
     }
     assert!(fixture("submitOrder", "request")["params"][0].get("backstop").is_none());
-    let health: Health =
-        serde_json::from_value(fixture("health", "response")["result"].clone()).unwrap();
-    assert_eq!(health.backstop, HealthBackstop::default());
+    let capabilities: Capabilities =
+        serde_json::from_value(fixture("getCapabilities", "response")["result"].clone()).unwrap();
+    assert_eq!(capabilities.backstop, CapabilitiesBackstop::default());
 }
 
 #[test]

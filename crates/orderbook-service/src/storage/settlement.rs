@@ -81,7 +81,7 @@ const UNMINED: &str = "'pending', 'retrying'";
 /// SQL list of the unresolved statuses (unmined or mined), for `status IN (...)` predicates.
 const UNRESOLVED: &str = "'pending', 'retrying', 'mined'";
 
-/// Counts of unresolved settlements for the health endpoint.
+/// Counts of unresolved settlements for `orderbook_getCapabilities`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnresolvedSummary {
     /// Settlements committed whose original envelope has no observed receipt (`pending`).
@@ -347,7 +347,7 @@ impl OrderBookStorage {
     }
 
     /// Counts of `pending`, `retrying`, and `mined` settlements for this Exchange, with the
-    /// commitment time of the oldest unmined one, for health reporting.
+    /// commitment time of the oldest unmined one, for `getCapabilities` reporting.
     pub async fn unresolved_summary(&self) -> Result<UnresolvedSummary, StorageError> {
         let row = sqlx::query(&format!(
             "SELECT count(*) FILTER (WHERE status='pending') AS pending, \

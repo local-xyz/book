@@ -26,7 +26,7 @@ pub struct Config {
     /// Maximum simultaneous matching jobs.
     pub max_concurrent_quotes: u32,
     /// Maximum simultaneous book reads (`getOrder`, `getOrders`, `getTrades`, `getBook`,
-    /// `health`). Reads own their own permits so queued submissions cannot starve them.
+    /// `getCapabilities`). Reads own their own permits so queued submissions cannot starve them.
     pub max_concurrent_reads: u32,
     /// Maximum HTTP request body size in bytes.
     pub max_request_bytes: u32,

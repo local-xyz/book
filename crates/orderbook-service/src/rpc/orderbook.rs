@@ -8,9 +8,9 @@ use crate::{
     storage::{SettlementRecord, SettlementStatus, StoredOrder},
     types::rpc::{
         CancelAllParameters, CancelAllResponse, CancelMarketParameters, CancelMarketResponse,
-        CancelOrdersParameters, CancelOrdersResponse, CancelResponse, GetBookParameters,
-        GetBookResponse, GetOrderParameters, GetOrderResponse, GetOrdersParameters,
-        GetOrdersResponse, GetTradesParameters, GetTradesResponse, Health, MakerParty,
+        CancelOrdersParameters, CancelOrdersResponse, CancelResponse, Capabilities,
+        GetBookParameters, GetBookResponse, GetOrderParameters, GetOrderResponse,
+        GetOrdersParameters, GetOrdersResponse, GetTradesParameters, GetTradesResponse, MakerParty,
         NotCancelled, OrderEntry, SubmitOrderParameters, SubmitOrderResponse, Trade, TradeParty,
         TradeStatus,
     },
@@ -65,8 +65,8 @@ pub trait OrderBookApi {
 
     /// Report chain, Exchange, operator, live order count, last event sequence, unresolved
     /// settlements, recovery worker status, backstop status, and readiness.
-    #[method(name = "health")]
-    async fn health(&self) -> RpcResult<Health>;
+    #[method(name = "getCapabilities")]
+    async fn get_capabilities(&self) -> RpcResult<Capabilities>;
 }
 
 /// Server implementation over the durable book service.
@@ -136,8 +136,8 @@ impl OrderBookApiServer for OrderBookRpc {
         Ok(cancel_response(&cancelled, Vec::new()))
     }
 
-    async fn health(&self) -> RpcResult<Health> {
-        Ok(self.book.health().await?)
+    async fn get_capabilities(&self) -> RpcResult<Capabilities> {
+        Ok(self.book.get_capabilities().await?)
     }
 }
 

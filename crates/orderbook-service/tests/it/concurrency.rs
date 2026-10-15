@@ -309,7 +309,7 @@ async fn identical_submissions(h: &Harness) -> Result<()> {
     assert_eq!(listed[0].hash, hash);
     assert_eq!(listed[0].sequence, accepted[0].sequence);
     assert_eq!(get_order(&client, hash).await?.sequence, accepted[0].sequence);
-    assert_eq!(client.health().await?.orders, 1);
+    assert_eq!(client.get_capabilities().await?.orders, 1);
     let book = client.get_book(GetBookParameters { condition_id: h.condition }).await?;
     assert_eq!(book.yes.bids.len(), 1);
     assert_eq!(book.yes.bids[0].size, shares(10));
@@ -453,7 +453,7 @@ async fn cancel_race(h: &Harness) -> Result<()> {
     let trades = all_trades(client).await?;
     assert_eq!(trades.len(), taker_won + 1);
     assert!(trades.iter().all(|trade| trade.status == TradeStatus::Mined));
-    assert_eq!(client.health().await?.orders, 0);
+    assert_eq!(client.get_capabilities().await?.orders, 0);
     service.stop().await?;
     Ok(())
 }
@@ -496,7 +496,7 @@ async fn cancel_all_race(h: &Harness) -> Result<()> {
     eprintln!("cancelAll race: {maker_gone} cancel-first, {taker_won} taker-first");
     assert_eq!(maker_gone + taker_won, 10);
     assert_eq!(all_trades(client).await?.len(), taker_won + 1);
-    assert_eq!(client.health().await?.orders, 0);
+    assert_eq!(client.get_capabilities().await?.orders, 0);
     service.stop().await?;
     Ok(())
 }
@@ -532,7 +532,7 @@ async fn reads_under_saturation(h: &Harness) -> Result<()> {
                     .await
                     .map(|_| ()),
                 1 => client.get_order(GetOrderParameters { hash: resting }).await.map(|_| ()),
-                2 => client.health().await.map(|_| ()),
+                2 => client.get_capabilities().await.map(|_| ()),
                 _ => client
                     .get_orders(GetOrdersParameters {
                         condition_id: Some(h.condition),
@@ -581,7 +581,7 @@ async fn reads_under_saturation(h: &Harness) -> Result<()> {
     eprintln!("permit saturation: {accepted} accepted, {capacity} capacity, {reads} reads");
     assert!(capacity > 0, "no submission was refused for capacity");
     assert!(accepted > 0, "the single permit admitted nothing");
-    assert_eq!(client.health().await?.orders, accepted as u64 + 1);
+    assert_eq!(client.get_capabilities().await?.orders, accepted as u64 + 1);
     service.stop().await?;
     Ok(())
 }
@@ -753,7 +753,7 @@ async fn drained_maker(h: &Harness) -> Result<()> {
             .iter()
             .all(|trade| matches!(trade.status, TradeStatus::Confirmed | TradeStatus::Failed))
     );
-    assert_eq!(client.health().await?.orders, 0);
+    assert_eq!(client.get_capabilities().await?.orders, 0);
     service.stop().await?;
     Ok(())
 }

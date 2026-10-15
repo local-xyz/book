@@ -310,7 +310,7 @@ async fn resting_match(h: &Harness) -> Result<()> {
     // The signed bytes were broadcast but not mined; a second crossing pair must wait.
     assert!(h.provider.get_transaction_by_hash(transaction_hash).await?.is_some());
     assert!(h.provider.get_transaction_receipt(transaction_hash).await?.is_none());
-    let pending = client.health().await?;
+    let pending = client.get_capabilities().await?;
     assert_eq!(pending.settlements.pending, 1);
     assert_eq!(pending.settlements.retrying, 0);
     assert_eq!(pending.settlements.mined, 0);
@@ -340,7 +340,7 @@ async fn resting_match(h: &Harness) -> Result<()> {
     assert_eq!(h.order_status(taker_hash).await?, (true, U256::ZERO));
     assert_eq!(get_order(&client, maker_hash).await?.status, OrderStatus::Matched);
     assert_eq!(get_order(&client, taker_hash).await?.status, OrderStatus::Matched);
-    let settled = client.health().await?;
+    let settled = client.get_capabilities().await?;
     assert_eq!(settled.settlements.pending, 0);
     assert_eq!(settled.settlements.retrying, 0);
     assert_eq!(settled.settlements.mined, 0);
@@ -1044,7 +1044,7 @@ async fn reads_aggregate_paginate_and_filter() -> Result<()> {
 
 async fn reads(h: &Harness) -> Result<()> {
     let (service, client) = h.start().await?;
-    let initial = client.health().await?;
+    let initial = client.get_capabilities().await?;
     assert_eq!(initial.chain_id, CHAIN_ID);
     assert_eq!(initial.exchange, h.fixture.exchange);
     assert_eq!(initial.operator, h.signer.address());
@@ -1075,16 +1075,16 @@ async fn reads(h: &Harness) -> Result<()> {
         [&yes_bid_40, &yes_bid_35, &yes_ask_60a, &yes_ask_65, &yes_ask_60b, &no_bid_50, &no_ask_70];
     assert!(resting.iter().all(|entry| entry.status == OrderStatus::Live));
     assert!(resting.windows(2).all(|pair| pair[0].sequence < pair[1].sequence));
-    let health = client.health().await?;
-    assert_eq!(health.orders, 7);
-    assert_eq!(health.sequence, no_ask_70.sequence);
+    let capabilities = client.get_capabilities().await?;
+    assert_eq!(capabilities.orders, 7);
+    assert_eq!(capabilities.sequence, no_ask_70.sequence);
 
     let book = client.get_book(GetBookParameters { condition_id: h.condition }).await?;
     assert_eq!(book.yes.bids, vec![level(400_000, 10), level(350_000, 20)]);
     assert_eq!(book.yes.asks, vec![level(600_000, 25), level(650_000, 5)]);
     assert_eq!(book.no.bids, vec![level(500_000, 10)]);
     assert_eq!(book.no.asks, vec![level(700_000, 10)]);
-    assert_eq!(book.sequence, health.sequence);
+    assert_eq!(book.sequence, capabilities.sequence);
 
     // A match removes the fully committed maker and taker from the book; a cancel removes
     // the cancelled bid.
@@ -1103,10 +1103,10 @@ async fn reads(h: &Harness) -> Result<()> {
     assert_eq!(book.no.bids, vec![level(500_000, 10)]);
     assert_eq!(book.no.asks, vec![level(700_000, 10)]);
     assert_eq!(book.sequence, taker.trades[0].sequence);
-    let health = client.health().await?;
-    assert_eq!(health.orders, 5);
-    assert_eq!(health.sequence, taker.trades[0].sequence);
-    assert!(health.sequence > initial.sequence);
+    let capabilities = client.get_capabilities().await?;
+    assert_eq!(capabilities.orders, 5);
+    assert_eq!(capabilities.sequence, taker.trades[0].sequence);
+    assert!(capabilities.sequence > initial.sequence);
 
     // Pagination by exclusive sequence cursor.
     let all_hashes: Vec<B256> =
@@ -1586,9 +1586,9 @@ async fn blamed_maker(h: &Harness) -> Result<()> {
     let book = client.get_book(GetBookParameters { condition_id: h.condition }).await?;
     assert_eq!(book.yes.bids, vec![level(700_000, 10)]);
     assert!(book.yes.asks.is_empty());
-    let health = client.health().await?;
-    assert_eq!(health.orders, 1);
-    assert_eq!(health.settlements, Default::default());
+    let capabilities = client.get_capabilities().await?;
+    assert_eq!(capabilities.orders, 1);
+    assert_eq!(capabilities.settlements, Default::default());
 
     // Funded again, the resubmitted maker takes the reopened bid at the bid's price and the
     // trade confirms.
@@ -1708,7 +1708,7 @@ async fn reserved_and_stale(h: &Harness) -> Result<()> {
     assert_eq!(closed.reserved, U256::ZERO);
     let book = client.get_book(GetBookParameters { condition_id: h.condition }).await?;
     assert!(book.yes.asks.is_empty());
-    assert_eq!(client.health().await?.orders, 0);
+    assert_eq!(client.get_capabilities().await?.orders, 0);
     set_position_approval(h, h.carla.address(), true).await?;
     service.stop().await?;
     Ok(())

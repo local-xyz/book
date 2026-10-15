@@ -233,13 +233,13 @@ pub struct GetBookResponse {
     pub backstop: Option<BackstopDepth>,
 }
 
-/// Response for `orderbook_health`. Every field is always present so clients need no
+/// Response for `orderbook_getCapabilities`. Every field is always present so clients need no
 /// optional handling beyond the documented nullable values.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Health {
+pub struct Capabilities {
     /// LMSR backstop status; `enabled: false` with null addresses when not configured.
-    pub backstop: HealthBackstop,
+    pub backstop: CapabilitiesBackstop,
     /// Chain ID, encoded as a JSON number in this protocol.
     pub chain_id: u64,
     /// Exchange contract address.
@@ -251,19 +251,19 @@ pub struct Health {
     /// Whether the service accepts requests; `false` once shutdown has started.
     pub ready: bool,
     /// Settlement recovery worker status.
-    pub recovery: HealthRecovery,
+    pub recovery: CapabilitiesRecovery,
     /// Last assigned event sequence, encoded as a JSON number.
     pub sequence: u64,
     /// Unresolved settlement counts.
-    pub settlements: HealthSettlements,
+    pub settlements: CapabilitiesSettlements,
     /// Server time in Unix seconds.
     pub timestamp: u64,
 }
 
-/// Unresolved settlements reported by `orderbook_health`.
+/// Unresolved settlements reported by `orderbook_getCapabilities`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HealthSettlements {
+pub struct CapabilitiesSettlements {
     /// Settlements with an unfinalized receipt.
     pub mined: u64,
     /// Seconds since the oldest unmined (`pending` or `retrying`) settlement was committed;
@@ -275,11 +275,11 @@ pub struct HealthSettlements {
     pub retrying: u64,
 }
 
-/// Settlement recovery worker status reported by `orderbook_health`. Counters and times
+/// Settlement recovery worker status reported by `orderbook_getCapabilities`. Counters and times
 /// are process-local and reset on restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HealthRecovery {
+pub struct CapabilitiesRecovery {
     /// Whether this process currently holds the recovery lease for its chain and Exchange.
     /// Instances sharing a database elect one owner; the others stand by and report `false`
     /// with no passes.
@@ -295,16 +295,16 @@ pub struct HealthRecovery {
     pub last_pass_duration_ms: Option<u64>,
 }
 
-/// LMSR backstop status reported by `orderbook_health`. Clients decide from `enabled`
+/// LMSR backstop status reported by `orderbook_getCapabilities`. Clients decide from `enabled`
 /// whether to send `backstop` with `orderbook_submitOrder`; an older server without the
 /// field ignores the request and returns a book-only fill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HealthBackstop {
+pub struct CapabilitiesBackstop {
     /// Whether a policy, signer, and at least one pool are configured and were verified.
     pub enabled: bool,
     /// Issued permit counts.
-    pub permits: HealthBackstopPermits,
+    pub permits: CapabilitiesBackstopPermits,
     /// `TradingPolicy` address; `null` when disabled.
     pub policy: Option<Address>,
     /// Registered pools.
@@ -314,10 +314,10 @@ pub struct HealthBackstop {
     pub signer: Option<Address>,
 }
 
-/// Backstop permit counts reported by `orderbook_health`.
+/// Backstop permit counts reported by `orderbook_getCapabilities`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HealthBackstopPermits {
+pub struct CapabilitiesBackstopPermits {
     /// Permits whose trader nonce was observed consumed on chain.
     pub consumed: u64,
     /// Permits whose deadline passed, or whose generation or epoch moved, without execution.

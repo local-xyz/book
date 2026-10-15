@@ -26,7 +26,7 @@ adopt it:
   Present only in `orderbook_getTrades.response.json`.
 - `Trade.timestamp` is re-documented as when the operator committed the settlement,
   not when it confirmed.
-- `orderbook_health.response.json` gains three always-present fields:
+- `orderbook_getCapabilities.response.json` gains three always-present fields:
   `ready` (boolean), `settlements` (`pending`, `retrying`, `mined`,
   `oldestPendingAge | null`), and `recovery` (`owner`, `broadcastFailures`,
   `lastErrorAt | null`, `lastPassAt | null`, `lastPassDurationMs | null`).
@@ -65,7 +65,7 @@ Server-condition error codes also pending on the TypeScript side:
   than two candidates or an index past "Other". These are decided locally.
 
 LMSR backstop delta, also pending on the TypeScript side. The base fixtures are
-unchanged except `orderbook_health.response.json`; the new shapes live in the
+unchanged except `orderbook_getCapabilities.response.json`; the new shapes live in the
 `*.backstop.*` variants:
 
 - `orderbook_submitOrder` request gains optional `backstop: { slippageBps }`
@@ -94,7 +94,7 @@ unchanged except `orderbook_health.response.json`; the new shapes live in the
   `reserves` (two hex quantities), and one-share `bid`/`ask` for `yes` and `no`.
   Omitted when the backstop is disabled, the condition has no pool, or the read
   failed.
-- `orderbook_health.response.json` gains the always-present `backstop` object:
+- `orderbook_getCapabilities.response.json` gains the always-present `backstop` object:
   `enabled`, `signer | null`, `policy | null`, `pools`, and `permits`
   (`issued`, `consumed`, `expired`). The base fixture shows it disabled.
 

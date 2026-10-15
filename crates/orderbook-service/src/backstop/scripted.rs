@@ -336,10 +336,10 @@ async fn connect_registers_vouched_pools_through_the_port() {
         }
     );
     assert!(backstop.pool(ConditionId(FixedBytes([0u8; 31]))).is_none());
-    let health = backstop.health();
-    assert!(health.enabled);
+    let capabilities = backstop.get_capabilities();
+    assert!(capabilities.enabled);
     assert_eq!(
-        (health.policy, health.signer, health.pools),
+        (capabilities.policy, capabilities.signer, capabilities.pools),
         (Some(POLICY), Some(signer().address()), 1)
     );
     assert!(chain.trades().is_empty(), "startup quotes nothing");

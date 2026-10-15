@@ -78,7 +78,7 @@ a recorder and calls `metrics::describe()`.
 `Config` sets request and read limits, settlement pipelining and fee-bump
 policy, and shutdown deadlines around the required `AdmissionConfig`. Matching
 runs in bounded blocking jobs. Excess jobs are rejected. Shutdown stops
-admission and the recovery worker, then waits for accepted work; `health` keeps
+admission and the recovery worker, then waits for accepted work; `getCapabilities` keeps
 answering with `ready: false`. On timeout, library callers receive
 `Error::ShutdownTimeout`. Blocking jobs can continue on the caller's Tokio
 runtime. The executable stops waiting for that runtime when its deadline

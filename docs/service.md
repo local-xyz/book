@@ -27,7 +27,7 @@ Optional settings:
 | `--metrics-address` | `ORDERBOOK_METRICS_ADDRESS` | unset | Serve Prometheus metrics at `GET /metrics` on this address. Disabled when unset. |
 | `--log-format` | `ORDERBOOK_LOG_FORMAT` | `text` | `text` or `json` (one object per line, span fields flattened). Verbosity comes from `RUST_LOG`, default `info`. |
 | `--max-concurrent-book-requests` | | `4` | Simultaneous admission or cancellation requests. |
-| `--max-concurrent-book-reads` | | `32` | Simultaneous lookups (`getOrder`, `getOrders`, `getTrades`, `getBook`, `health`). Reads never wait on submissions. |
+| `--max-concurrent-book-reads` | | `32` | Simultaneous lookups (`getOrder`, `getOrders`, `getTrades`, `getBook`, `getCapabilities`). Reads never wait on submissions. |
 | `--book-request-timeout-secs` | | `15` | Deadline for one complete book request, including database and chain calls. |
 | `--database-pool-size` | | requests + reads + 2 | PostgreSQL pool size. Must be at least the request limit plus the read limit. |
 | `--settlement-poll-interval-secs` | | `1` | Seconds between settlement recovery passes. |
@@ -77,11 +77,11 @@ Startup checks the chain ID, the Exchange code, the database migrations, and
 recovery worker, and waits for accepted work up to `--shutdown-timeout-secs`.
 The executable exits with an error if the deadline expires.
 
-Check health:
+Check capabilities:
 
 ```sh
 curl http://127.0.0.1:8548 -H 'content-type: application/json' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"orderbook_health","params":[]}'
+  --data '{"jsonrpc":"2.0","id":1,"method":"orderbook_getCapabilities","params":[]}'
 ```
 
 Submit a GTD sell order:
@@ -136,7 +136,7 @@ appear in a response. JSON-RPC batches are disabled.
 | `orderbook_cancelOrders` | `cancel` with `hashes`, `maker`, `signature`, `signatureType` | `cancelled` and `notCancelled`. |
 | `orderbook_cancelMarket` | `cancel` with `conditionId`, `maker`, `signature`, `signatureType`, `timestamp` | `cancelled`. |
 | `orderbook_cancelAll` | `cancel` with `maker`, `signature`, `signatureType`, `timestamp` | `cancelled`. |
-| `orderbook_health` | none | Chain ID, Exchange, operator, live order count, last sequence, server time, `ready`, `settlements`, `recovery`, `backstop`. |
+| `orderbook_getCapabilities` | none | Chain ID, Exchange, operator, live order count, last sequence, server time, `ready`, `settlements`, `recovery`, `backstop`. |
 
 Protocol limits: `limit` is at most 1000, `cancelOrders` names 1 to 100
 distinct hashes, a `gtd` `expiration` is at least 60 seconds ahead, and a cancel
@@ -215,11 +215,11 @@ remembered for the signing maker: a later submission of that order by anyone is
 refused as `cancelled`. Another account's cancel naming the hash has no effect
 on it, and repeating the cancel reports `unknown` again.
 
-### Health
+### Capabilities
 
-`orderbook_health` always returns every field:
+`orderbook_getCapabilities` always returns every field:
 
-- `ready`: `false` once shutdown has started. Health still answers while
+- `ready`: `false` once shutdown has started. Capabilities still answers while
   requests drain; other methods return `-32000`.
 - `settlements`: `pending`, `retrying`, and `mined` counts for this Exchange,
   and `oldestPendingAge` in seconds since the oldest unmined settlement was
@@ -371,7 +371,7 @@ counts in `orderbook_backstop_permits_total`; the `issued` count is exported as
 logged and leave it `issued` for the next pass. An expired permit never consumed
 its nonce, so the trader's next permit is signed under the same nonce and
 supersedes the expired row; `consumed` rows are kept. Execution of the pool leg
-is not yet reported through the protocol beyond the `health` counts.
+is not yet reported through the protocol beyond the `getCapabilities` counts.
 
 `getBook` reports the pool's state (`bWad`, `reserves`, one-share prices) at the
 block the book was read; a failed pool read logs at `warn` and omits `backstop`.
@@ -424,7 +424,7 @@ is the commit time; `Trade.confirmedAt` is set at finality. Use a dedicated
 operator and one database for processes that share assets or an operator.
 Instances sharing a database elect one recovery owner per chain and Exchange
 through a PostgreSQL session lock; the others skip their passes until the
-owner's connection drops. `orderbook_health` reports `recovery.owner`. The
+owner's connection drops. `orderbook_getCapabilities` reports `recovery.owner`. The
 lock is released as soon as the server notices the owner's session is gone,
 which is immediate for a crash or clean exit but, for a host that vanishes
 without closing its sockets, waits on the server's TCP keepalive
@@ -440,7 +440,7 @@ the service: an accepted crossing order causes the operator to spend gas.
 
 Logs are `tracing` events inside per-request spans (`submit`, `get_order`,
 `list_orders`, `list_trades`, `depth`, `cancel_orders`, `cancel_market`,
-`cancel_all`, `health`) keyed by order hash, maker, or condition, and
+`cancel_all`, `getCapabilities`) keyed by order hash, maker, or condition, and
 per-settlement spans (`broadcast`, `reconcile`, `bump`, `recover`) keyed by
 settlement hash, nonce, and attempt. Accepted orders, committed settlements, and
 every settlement transition log at `info`; under-lock re-check rejections,

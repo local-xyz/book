@@ -46,11 +46,11 @@ use crate::{
         SettlementRecord, StorageError, StoredOrder, TradeFilter,
     },
     types::rpc::{
-        BackstopDepth, BackstopRequest, CancelAll, CancelMarket, CancelOrders, GetBookResponse,
-        GetOrdersParameters, GetTradesParameters, Health, HealthBackstop, HealthBackstopPermits,
-        HealthSettlements, MAX_HASHES, MAX_LIMIT, MAX_TIMESTAMP_LEAD, NotCancelled, OrderStatus,
-        OrderType, PageParameters, PriceLevel, PriceLevels, Rejection, SortDirection,
-        SubmitOrderParameters,
+        BackstopDepth, BackstopRequest, CancelAll, CancelMarket, CancelOrders, Capabilities,
+        CapabilitiesBackstop, CapabilitiesBackstopPermits, CapabilitiesSettlements,
+        GetBookResponse, GetOrdersParameters, GetTradesParameters, MAX_HASHES, MAX_LIMIT,
+        MAX_TIMESTAMP_LEAD, NotCancelled, OrderStatus, OrderType, PageParameters, PriceLevel,
+        PriceLevels, Rejection, SortDirection, SubmitOrderParameters,
     },
 };
 
@@ -163,7 +163,7 @@ struct State {
     read_concurrency: u32,
     timeout: Duration,
     ready: AtomicBool,
-    /// Process-local recovery worker statistics reported by `health`.
+    /// Process-local recovery worker statistics reported by `getCapabilities`.
     recovery: RecoveryStats,
     /// Operator clock when this process started (unix seconds). A broadcast recorded before
     /// it belongs to an earlier process and does not delay the first resend after a restart.
@@ -373,7 +373,7 @@ impl BookService {
     }
 
     /// Run `work` under a permit and the request deadline without the readiness check, so
-    /// `health` can still answer (and report `ready: false`) while requests drain.
+    /// `getCapabilities` can still answer (and report `ready: false`) while requests drain.
     async fn limited<T>(
         &self,
         slots: &Semaphore,
@@ -1258,27 +1258,27 @@ impl BookService {
     /// (three with a backstop, for the permit counts) and no chain calls; answers during
     /// shutdown (with `ready: false`) until the read permits drain.
     #[tracing::instrument(skip_all)]
-    pub(crate) async fn health(&self) -> Result<Health, BookError> {
+    pub(crate) async fn get_capabilities(&self) -> Result<Capabilities, BookError> {
         self.limited(&self.state.read_slots, async {
             let state = &*self.state;
             let now = Self::now();
             let counts = state.storage.book_counts().await?;
             let unresolved = state.storage.unresolved_summary().await?;
             let backstop = match &state.backstop {
-                None => HealthBackstop::default(),
+                None => CapabilitiesBackstop::default(),
                 Some(backstop) => {
                     let permits = state.storage.permit_counts().await?;
-                    HealthBackstop {
-                        permits: HealthBackstopPermits {
+                    CapabilitiesBackstop {
+                        permits: CapabilitiesBackstopPermits {
                             consumed: permits.consumed,
                             expired: permits.expired,
                             issued: permits.issued,
                         },
-                        ..backstop.health()
+                        ..backstop.get_capabilities()
                     }
                 }
             };
-            Ok(Health {
+            Ok(Capabilities {
                 backstop,
                 chain_id: state.chain_id,
                 exchange: *state.exchange.address(),
@@ -1287,7 +1287,7 @@ impl BookService {
                 ready: state.ready.load(Ordering::Acquire),
                 recovery: state.recovery.snapshot(),
                 sequence: counts.sequence,
-                settlements: HealthSettlements {
+                settlements: CapabilitiesSettlements {
                     mined: unresolved.mined,
                     oldest_pending_age: unresolved
                         .oldest_pending_committed_at
