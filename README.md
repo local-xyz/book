@@ -73,7 +73,7 @@ build does not establish order submission, configuration loading, or settlement.
 ## Contract builds and releases
 
 Book follows Relay's `tests/account` pattern: contract sources are Git submodules
-under `tests/`, pinned to exact commits. Account matches Relay `v0.1.1`; markets,
+under `tests/`, pinned to exact commits. Account matches Relay `v0.1.0`; markets,
 oracle, LMSR, and shared deployment tooling start from Better Infra's recorded
 pins. These are build inputs, not a certified settlement-compatible release set.
 

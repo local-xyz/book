@@ -13,36 +13,41 @@ cross-contract or Relay settlement compatibility.
 
 ## What Grid's `relay:up` does
 
-Reviewed Grid branch `compare/porto-src` at
-`2cca4e065eb586ba5884391049f3afb0cf729a0f` on 2026-10-15. This is a different Grid
-checkout state from the earlier integration review.
+Reviewed Grid branch `monorepo-markets` on 2026-10-15, after the `IthacaAccount`
+to `GridAccount` rename.
 
 1. Resolve an explicit version, or fetch the latest GitHub Relay release.
 2. Update Relay version references in Compose, the playground, and the test launcher.
 3. Read `tests/account` from that Relay tag's Git tree. A Git submodule entry records
    the exact contract commit, not just a repository URL or a moving branch.
 4. Check out that commit in Grid's `contracts/account`.
-5. Run `build:contracts`: generate old/new account upgrade fixtures, compile with
-   Foundry, extract ABI and creation bytecode into TypeScript modules, and run
-   Wagmi generation. The synthetic fixture versions are test inputs, not releases.
-6. Run `build:anvil-state`: deploy those artifacts to a fresh Anvil, write the test
-   address registry, and dump the chain state used by tests and the playground.
+5. Run `build:contracts`: compile `contracts/account` with Foundry, extract ABIs into
+   TypeScript modules, and run Wagmi generation.
+6. Run `build:localnet`: build Grid's `docker/localnet` image, which deploys
+   `contracts/account` and the `contracts/upgrades` fixtures (`GridAccountOld` and
+   `GridAccountNew`, synthetic domain versions used only by tests) to a fresh Anvil,
+   verifies each repository's recorded addresses, and exports the chain state used
+   by tests and the playground; then render `docker/relay.yaml` from the recorded
+   `deploy/config.toml` addresses.
 7. Run `pnpm check`, which currently performs Biome checks with fixes. The script
    itself does not run the SDK integration suite.
 
-For example, Relay `v0.1.1` resolves to source
-`0bf9eb7dd8cb42cb94709ea0f9c5de2b9b1ad15f` and pins account contracts at
-`b026a6a3e877e8110e1e36c57f63dbd5d5b154e6`. Grid's account gitlink at the reviewed
-revision matches that pin. The release label and the contract commit serve
+For example, Relay `v0.1.0` resolves to source
+`1d3f719e96b35152808d636acf5e4b75cd0fd0eb` and pins account contracts at
+`b7629795541242d0c7fe7a3d0a315ec09873c6f1`, the revision that renamed the account
+contract to `GridAccount` with EIP-712 domain `GridAccount` `0.5.11`. Grid's account
+gitlink matches that pin. The release label and the contract commit serve
 separate purposes; a service version is not an account EIP-712 domain version.
 
 Relay's `cargo e2e` task compiles `tests/account` and passes its artifact directory
 as `TEST_CONTRACTS` to the integration runner. Thus the tag records the source
-against which integration compatibility can be tested. Its current release
-workflow builds a candidate image, saves an Actions image artifact, and publishes
-a short-commit tag. It does not run that integration task as a prerequisite.
-GitHub release `v0.1.1` currently has no attached contract-artifact assets: Grid
-rebuilds the pinned sources locally rather than downloading ABIs from the release.
+against which integration compatibility can be tested. Its release workflow builds
+a candidate image, saves an Actions image artifact, and publishes a short-commit tag
+to `ghcr.io/local-xyz/grid-relay`; it does not run that integration task as a
+prerequisite. Release images are published as `ghcr.io/local-xyz/relay:<version>`
+and `:latest`. `v0.1.0` was built and published from a maintainer's machine after
+testing with Grid, with CI skipped. The release has no attached contract-artifact
+assets: Grid rebuilds the pinned sources locally rather than downloading ABIs.
 
 ## Book's contract dependency set
 
@@ -52,11 +57,11 @@ not required. Book remains a separate repository outside Grid.
 
 | Path | Repository | Initial commit | Fixture purpose |
 | --- | --- | --- | --- |
-| `tests/account` | `account-contracts` | `b026a6a3e877e8110e1e36c57f63dbd5d5b154e6` | Porto signatures, delegation, account upgrades, Relay settlement; matches Relay `v0.1.1`. |
+| `tests/account` | `account-contracts` | `b7629795541242d0c7fe7a3d0a315ec09873c6f1` | `GridAccount` signatures, delegation, account upgrades, Relay settlement; matches Relay `v0.1.0`. |
 | `tests/markets` | `market-contracts` | `68ee98850eaa833dee6cb2116325465773c5ef55` | Exchange, collateral, positions, market modules. |
 | `tests/oracle` | `oracle-contracts` | `5abb096e6b9b339916855facfb664ac6f555df57` | Market resolution and full-stack fixture prerequisites. |
 | `tests/lmsr` | `lmsr-contracts` | `c7c2b3e8600b2d4feb092e85b1d80d8abac14449` | Hybrid execution and TradingPolicy permits. |
-| `tests/contracts-std` | `contracts-std` | `37fea581519339443c42c4b1b16f22ede6517486` | Shared deployment/configuration/funding and localnet tooling. |
+| `tests/contracts-std` | `contracts-std` | `d600d6e605c9a7db5685f091ee2610de2e2535a2` | Shared deployment/configuration/funding tooling. Localnet tooling lives in each consumer (Grid `docker/localnet`). |
 
 The four non-account pins come from Better Infra's recorded Git tree. Its account
 pin differs, so Book instead uses Relay's pin. These choices establish traceable
@@ -91,13 +96,15 @@ Infra already provides the full-stack pattern:
   deployment bytecode; this differs from the reviewed Grid account-only generator.
 - `scripts/build:deployments.ts` reads recorded `deploy/config.toml` addresses and
   emits the chain/contract registry, test addresses, and Relay configuration.
-- `contracts-std/localnet/Dockerfile` builds the repositories with a pinned Foundry
-  version, then runs their `Deploy`, `Configure`, and `Fund` scripts in dependency
-  order: account, market, oracle, LMSR. A consumer fixture seeds the deployed stack.
-  The resulting image contains a chain snapshot; startup loads that snapshot.
-- The localnet recording mode updates the deployment records after bytecode/address
-  changes. Generation from those records does not itself prove that a running
-  chain contains those contracts; deployment verification and integration tests do.
+- Each consumer owns its localnet builder; contracts-std no longer ships one. Grid's
+  `docker/localnet/Dockerfile` builds the repositories with a pinned Foundry version,
+  then runs each repository's `Deploy`, `Configure`, and `Fund` scripts in dependency
+  order (Grid: account, then the `upgrades` fixtures) and its `verify` against the
+  recorded addresses. The resulting image contains a chain snapshot; startup loads it.
+- The recording mode (`RECORD=1`) updates the deployment records after bytecode or
+  address changes. Generation from those records does not itself prove that a
+  running chain contains those contracts; deployment verification and integration
+  tests do.
 
 For Book, generate ABI bindings, local addresses, and runnable test configuration
 from the same pinned input set. Keep the human-facing example/template separate
@@ -166,4 +173,4 @@ Sources: Grid `scripts/relay:up.ts`, `scripts/{prebuild:contracts,postbuild:cont
 `wagmi.config.ts`, `test/{globalSetup.ts,src/anvil.ts,src/relay.ts}`, and the generated-contracts,
 contracts, and test workflows; Relay `.gitmodules`, `tools/xtask/src/main.rs`, and
 `.github/workflows/release.yml`; account-contracts `.github/workflows/version-check.yaml`
-and `prep/`; Better Infra's build scripts and contracts-std localnet scripts.
+and `prep/`; Better Infra's build scripts and Grid's `docker/localnet` scripts.
