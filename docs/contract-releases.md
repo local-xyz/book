@@ -41,11 +41,11 @@ separate purposes; a service version is not an account EIP-712 domain version.
 
 Relay's `cargo e2e` task compiles `tests/account` and passes its artifact directory
 as `TEST_CONTRACTS` to the integration runner. Thus the tag records the source
-against which integration compatibility can be tested. Its release workflow builds
-a candidate image, saves an Actions image artifact, and publishes a short-commit tag
-to `ghcr.io/local-xyz/grid-relay`; it does not run that integration task as a
-prerequisite. Release images are published as `ghcr.io/local-xyz/relay:<version>`
-and `:latest`. `v0.1.0` was built and published from a maintainer's machine after
+against which integration compatibility can be tested. Its `docker` workflow
+publishes linux/amd64 and linux/arm64 images to `ghcr.io/local-xyz/relay`: a `v*`
+tag publishes `<tag>`, `latest`, and the short commit; a manual run publishes only
+the short commit as a candidate. It does not run that integration task as a
+prerequisite. `v0.1.0` was built and published from a maintainer's machine after
 testing with Grid, with CI skipped. The release has no attached contract-artifact
 assets: Grid rebuilds the pinned sources locally rather than downloading ABIs.
 
