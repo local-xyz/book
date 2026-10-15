@@ -5,12 +5,11 @@ build and test dependency even when the running service needs only ABI bindings
 and deployed addresses. The project must be reproducible without another mutable
 checkout on the developer's machine.
 
-**Status:** Book now includes Grid's order book code, pinned source submodules,
-contract builds, ABI checks, and a PostgreSQL/Anvil integration harness. The Rust
-interfaces remain handwritten `alloy::sol!` declarations checked against the
-built ABIs; there is no binding generator or release workflow. The YAML remains
-an unimplemented Relay-backed proposal; the current service uses CLI/environment
-configuration and direct operator transactions. See [the migration](migration.md).
+**Status:** pinned contract submodules and `make contracts` are implemented.
+Book has no artifact/binding generator, compatibility lock, integration harness,
+or release workflow yet. The checked-in YAML remains a source-derived example,
+not an artifact of a tested Book release. Compiling this fixture does not certify
+cross-contract or Relay settlement compatibility.
 
 ## What Grid's `relay:up` does
 
@@ -75,9 +74,7 @@ Run `make contracts-init` to initialize the recursive graph, then `make contract
 with Foundry v1.8.5 on PATH. The build checks recorded pins and clean checkouts,
 then runs each repository's `forge build` plus the dependency mocks/factory that
 Relay's account fixture uses. Artifacts remain in each repository's ignored `out/`
-directory. It does not deploy contracts or generate bindings. `make test-abi` compares the
-Rust interfaces with these artifacts; `make test-integration` deploys the test
-fixture and exercises the service against PostgreSQL and Anvil.
+directory. It does not deploy contracts, generate bindings, or run Book E2E tests.
 
 Do not advance all repositories to `main` independently. Book's account pin must
 match the tested Relay release's account pin unless an explicitly tested

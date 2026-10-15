@@ -1,2 +1,2 @@
-msrv = "1.90"
+msrv = "1.88"
 allow-dbg-in-tests = true

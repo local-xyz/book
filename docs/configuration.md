@@ -1,10 +1,5 @@
 # Book configuration
 
-The implemented service was migrated from Grid and uses CLI/environment settings,
-PostgreSQL storage, and direct operator transactions. See [the runtime reference](service.md)
-for its accepted configuration. The YAML described below is a retained proposal
-for the earlier Relay-backed design; it is not loaded by the binary.
-
 `book.example.yaml` is a **configuration specification**, not a schema accepted
 by the current binary. Its names follow Relay's snake_case YAML style. Values
 come from Better Infra's operator and deployment configuration unless explicitly
