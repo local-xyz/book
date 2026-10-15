@@ -72,16 +72,31 @@ build does not establish order submission, configuration loading, or settlement.
 
 ## Contract builds and releases
 
-Book's build and integration tests should pin the account, market, LMSR, oracle,
-and shared deployment repositories as submodules, following Relay's contract pin
-at each service release. Runtime ABI needs alone do not capture this requirement.
-A release must tie those pins to its generated bindings, deployment fixtures,
-selected Relay image, and end-to-end test results.
+Book follows Relay's `tests/account` pattern: contract sources are Git submodules
+under `tests/`, pinned to exact commits. Account matches Relay `v0.1.1`; markets,
+oracle, LMSR, and shared deployment tooling start from Better Infra's recorded
+pins. These are build inputs, not a certified settlement-compatible release set.
 
-See [the contract release protocol](docs/contract-releases.md) for how Grid's
-`relay:up` works and the equivalent Book release/update process. These submodules
-and automation are not implemented yet; the current example is not a tested
-release manifest.
+```sh
+git clone https://github.com/local-xyz/book.git
+cd book
+# For an existing checkout:
+make contracts-init
+# Install Foundry v1.8.5 and put its binaries on PATH first.
+make contracts
+```
+
+`make contracts` builds each repository with its own Foundry configuration and
+writes artifacts into `tests/<repository>/out/`. It rejects changed or uninitialized
+pins and local contract edits. Private repositories require GitHub read access.
+`make contracts-init` uses HTTPS for nested GitHub SSH URLs without changing your
+Git configuration or the upstream files. Initialization does not advance pins to
+remote branches. Preserve local edits before updating submodules.
+
+The ordinary Rust/Docker build does not compile contracts. No separate contract
+artifact releases are required. Book still has no binding generator, deployment
+harness, settlement tests, or release automation. See [the contract release
+protocol](docs/contract-releases.md) for the selected pins and update procedure.
 
 ## Deploying
 

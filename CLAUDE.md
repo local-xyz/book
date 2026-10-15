@@ -18,6 +18,8 @@ requirements do not replace pinned contract sources for reproducible tests.
 
 ## Development commands
 
+- `make contracts-init` — initialize pinned contract sources and nested dependencies.
+- `make contracts` — build integration artifacts with Foundry v1.8.5.
 - `make build` — build the release binary.
 - `make run` — run the binary.
 - `make fmt` — format Rust source.

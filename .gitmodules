@@ -1,0 +1,15 @@
+[submodule "tests/account"]
+	path = tests/account
+	url = https://github.com/local-xyz/account-contracts.git
+[submodule "tests/markets"]
+	path = tests/markets
+	url = https://github.com/local-xyz/market-contracts.git
+[submodule "tests/oracle"]
+	path = tests/oracle
+	url = https://github.com/local-xyz/oracle-contracts.git
+[submodule "tests/lmsr"]
+	path = tests/lmsr
+	url = https://github.com/local-xyz/lmsr-contracts.git
+[submodule "tests/contracts-std"]
+	path = tests/contracts-std
+	url = https://github.com/local-xyz/contracts-std.git

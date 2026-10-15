@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 PROFILE ?= release
 
-.PHONY: help build build-debug run test fmt fmt-check lint pr
+.PHONY: help build build-debug run test fmt fmt-check lint pr contracts-init contracts
 
 help: ## Display available commands.
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*?##/ {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -17,6 +17,12 @@ run: ## Run the book binary.
 
 test: ## Run tests.
 	cargo test --locked
+
+contracts-init: ## Initialize contract submodules at their recorded commits.
+	git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --recursive
+
+contracts: ## Build pinned integration contracts with Foundry v1.8.5.
+	bash scripts/build-contracts.sh
 
 fmt: ## Format Rust source.
 	cargo fmt --all

@@ -5,10 +5,11 @@ build and test dependency even when the running service needs only ABI bindings
 and deployed addresses. The project must be reproducible without another mutable
 checkout on the developer's machine.
 
-**Status:** this document defines the intended protocol. Book has no contract
-submodules, artifact generator, compatibility lock, integration harness, release
-workflow, or consumer updater yet. The checked-in YAML remains a source-derived
-example, not an artifact of a tested Book release.
+**Status:** pinned contract submodules and `make contracts` are implemented.
+Book has no artifact/binding generator, compatibility lock, integration harness,
+or release workflow yet. The checked-in YAML remains a source-derived example,
+not an artifact of a tested Book release. Compiling this fixture does not certify
+cross-contract or Relay settlement compatibility.
 
 ## What Grid's `relay:up` does
 
@@ -45,28 +46,40 @@ rebuilds the pinned sources locally rather than downloading ABIs from the releas
 
 ## Book's contract dependency set
 
-Use pinned submodules for the integration fixture, in the same role as Relay's
-`tests/account`. This is independent of keeping Book itself outside Grid as a
-separate repository.
+Book uses pinned submodules under `tests/`, in the same role as Relay's
+`tests/account`. Gitlinks are the source pins; a separate contract release is
+not required. Book remains a separate repository outside Grid.
 
-| Repository | Why Book's build/test fixture needs it |
-| --- | --- |
-| `account-contracts` | Porto signatures, operator delegation, account upgrades, and Relay settlement. |
-| `market-contracts` | Exchange order verification, matching settlement, collateral, positions, and market modules. |
-| `lmsr-contracts` | Hybrid order execution and TradingPolicy permit verification. |
-| `oracle-contracts` | The complete local market fixture, resolution, and configured LMSR market prerequisites. |
-| `contracts-std` | The shared deployment/configuration/funding protocol and reproducible localnet image. |
+| Path | Repository | Initial commit | Fixture purpose |
+| --- | --- | --- | --- |
+| `tests/account` | `account-contracts` | `b026a6a3e877e8110e1e36c57f63dbd5d5b154e6` | Porto signatures, delegation, account upgrades, Relay settlement; matches Relay `v0.1.1`. |
+| `tests/markets` | `market-contracts` | `68ee98850eaa833dee6cb2116325465773c5ef55` | Exchange, collateral, positions, market modules. |
+| `tests/oracle` | `oracle-contracts` | `5abb096e6b9b339916855facfb664ac6f555df57` | Market resolution and full-stack fixture prerequisites. |
+| `tests/lmsr` | `lmsr-contracts` | `c7c2b3e8600b2d4feb092e85b1d80d8abac14449` | Hybrid execution and TradingPolicy permits. |
+| `tests/contracts-std` | `contracts-std` | `37fea581519339443c42c4b1b16f22ede6517486` | Shared deployment/configuration/funding and localnet tooling. |
 
-Record full commit IDs, including the recursive submodule graph. Do not advance
-all repositories to `main` independently. Book's account pin must match the tested
-Relay release's account pin, unless an explicitly tested compatibility exception
-is recorded. Review nested market dependencies in LMSR/oracle when selecting the
-set: compiling against one market revision and deploying another is not evidence
-of compatibility.
+The four non-account pins come from Better Infra's recorded Git tree. Its account
+pin differs, so Book instead uses Relay's pin. These choices establish traceable
+inputs; they do not establish a tested Book release.
 
-Better Infra's current local account pin differs from Relay `v0.1.1`'s test pin.
-Its working-tree inputs are useful reference material, but must not be promoted
-unchanged into a certified Book release set without tests.
+Nested pins are preserved, not rewritten. In particular, LMSR and oracle pin
+market `620c1b205e6620b1984350ae17ad988a86ba9735`, while the top-level market pin
+is `68ee98850eaa833dee6cb2116325465773c5ef55`. Between those revisions, market's
+tracked changes are deployment records and its contracts-std gitlink. Account
+also pins a different contracts-std revision. These differences must be reviewed
+when implementing deployment and integration tests; compiling both trees alone
+does not prove their deployment behavior is interchangeable.
+
+Run `make contracts-init` to initialize the recursive graph, then `make contracts`
+with Foundry v1.8.5 on PATH. The build checks recorded pins and clean checkouts,
+then runs each repository's `forge build` plus the dependency mocks/factory that
+Relay's account fixture uses. Artifacts remain in each repository's ignored `out/`
+directory. It does not deploy contracts, generate bindings, or run Book E2E tests.
+
+Do not advance all repositories to `main` independently. Book's account pin must
+match the tested Relay release's account pin unless an explicitly tested
+compatibility exception is recorded. Changes to pins must be committed as Book
+gitlink changes together with the associated regenerated outputs and tests.
 
 ## Artifact production
 
@@ -112,12 +125,14 @@ artifacts so deployed code and address predictions can be checked.
    Build success or a process health response is not settlement compatibility.
 5. **Publish one traceable Book release.** Associate the Book source commit and
    immutable image digest with the Relay source/digest, full contract commits,
-   toolchain versions, and generated-artifact checksums. Attach a machine-readable
-   compatibility manifest and artifact bundle to the release. Contract changes do
+   toolchain versions, and generated-artifact checksums. Record a machine-readable
+   compatibility manifest with the release. Consumers can rebuild from the source
+   pins; publishing an artifact bundle is optional. Contract changes do
    not become a tested release merely by moving an image tag.
 6. **Update consumers from that release record.** A future Grid `book:up` command
-   should resolve the Book release, verify its manifest/artifact checksums, compare
-   shared contract and Relay pins, regenerate the consumer fixtures, and run tests.
+   should resolve the Book release, read its source pins and compatibility record,
+   compare shared contract and Relay pins, rebuild the consumer fixtures, and run
+   tests. Verify checksums if optional published artifacts are consumed.
    If its account pin conflicts with Grid's Relay pin, stop for a coordinated
    upgrade instead of silently replacing one service's contracts with the other's.
 
