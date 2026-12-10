@@ -12,7 +12,10 @@
 
 use std::fmt;
 
-use crate::contracts::lmsr::{BinaryLmsr, TradingPolicy};
+use crate::contracts::{
+    lmsr::{BinaryLmsr, TradingPolicy},
+    market::CollateralToken,
+};
 use alloy::{
     consensus::Transaction as _,
     eips::{BlockId, BlockNumberOrTag},
@@ -163,6 +166,15 @@ pub struct PoolState {
     pub sell_one: [Option<Collateral>; 2],
 }
 
+/// What `orderbook_health` reports about a pool, read at one block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolStatus {
+    /// `bWad() > 0`: the pool has liquidity to quote from.
+    pub funded: bool,
+    /// `paused()`.
+    pub paused: bool,
+}
+
 /// Chain access the book, the backstop, and the recovery worker depend on. Every method is
 /// a read or a resend of persisted bytes; none signs or decides. Errors never prove anything
 /// about a transaction: a failed read is retried on the next tick, never treated as a
@@ -247,6 +259,22 @@ pub trait Chain: Send + Sync + fmt::Debug {
     /// Reserves, `bWad`, and one-share quotes of `pool`, pinned to `block`. A one-share
     /// quote that reverts is `None`; a reserve or `bWad` failure is an error.
     async fn pool_state(&self, pool: Address, block: B256) -> Result<PoolState, BackstopError>;
+
+    /// `token.balanceOf(account)` pinned to `block`: the collateral an operator account
+    /// holds.
+    async fn collateral_balance(
+        &self,
+        token: Address,
+        account: Address,
+        block: B256,
+    ) -> Result<U256, alloy::contract::Error>;
+
+    /// Whether `pool` is funded and paused, pinned to `block`.
+    async fn pool_status(
+        &self,
+        pool: Address,
+        block: B256,
+    ) -> Result<PoolStatus, alloy::contract::Error>;
 }
 
 /// [`Chain`] over an alloy HTTP provider for one operator, Exchange, and chain.
@@ -646,6 +674,33 @@ impl Chain for AlloyChain {
             ],
             reserves: [Shares(yes_reserve?), Shares(no_reserve?)],
         })
+    }
+
+    async fn collateral_balance(
+        &self,
+        token: Address,
+        account: Address,
+        block: B256,
+    ) -> Result<U256, alloy::contract::Error> {
+        CollateralToken::new(token, &self.provider)
+            .balanceOf(account)
+            .block(BlockId::hash_canonical(block))
+            .call()
+            .await
+    }
+
+    async fn pool_status(
+        &self,
+        pool: Address,
+        block: B256,
+    ) -> Result<PoolStatus, alloy::contract::Error> {
+        let pinned = BlockId::hash_canonical(block);
+        let pool = BinaryLmsr::new(pool, &self.provider);
+        let (b_wad, paused) =
+            futures::try_join!(async { pool.bWad().block(pinned).call().await }, async {
+                pool.paused().block(pinned).call().await
+            },)?;
+        Ok(PoolStatus { funded: !b_wad.is_zero(), paused })
     }
 }
 

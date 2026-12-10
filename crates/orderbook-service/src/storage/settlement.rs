@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use alloy::{
     consensus::{Transaction as _, TxEnvelope},
     eips::Decodable2718,
+    sol_types::SolValue,
 };
 use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use book_types::{ConditionId, Plan};
+use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, QueryBuilder, Row, Transaction, types::Json};
 
@@ -81,7 +83,7 @@ const UNMINED: &str = "'pending', 'retrying'";
 /// SQL list of the unresolved statuses (unmined or mined), for `status IN (...)` predicates.
 const UNRESOLVED: &str = "'pending', 'retrying', 'mined'";
 
-/// Counts of unresolved settlements for `orderbook_getCapabilities`.
+/// Counts of unresolved settlements for `orderbook_health`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnresolvedSummary {
     /// Settlements committed whose original envelope has no observed receipt (`pending`).
@@ -252,6 +254,21 @@ impl SettlementRecord {
     pub fn sequence_u64(&self) -> u64 {
         u64::try_from(self.sequence).unwrap_or_default()
     }
+
+    /// The trade's public id: `keccak256(abi.encode(takerHash, makerHashes,
+    /// makerFillAmounts, sequence))`, as the TS operator derives its proposal id.
+    pub fn trade_id(&self) -> B256 {
+        let makers = self.plan.makers.iter();
+        keccak256(
+            (
+                self.plan.taker.order.id,
+                makers.clone().map(|fill| fill.order_id).collect::<Vec<_>>(),
+                makers.map(|fill| fill.maker_fill_amount).collect::<Vec<_>>(),
+                U256::from(self.sequence_u64()),
+            )
+                .abi_encode_params(),
+        )
+    }
 }
 
 /// Maker-asset quantity reserved for one signed order.
@@ -347,7 +364,7 @@ impl OrderBookStorage {
     }
 
     /// Counts of `pending`, `retrying`, and `mined` settlements for this Exchange, with the
-    /// commitment time of the oldest unmined one, for `getCapabilities` reporting.
+    /// commitment time of the oldest unmined one, for `orderbook_health` reporting.
     pub async fn unresolved_summary(&self) -> Result<UnresolvedSummary, StorageError> {
         let row = sqlx::query(&format!(
             "SELECT count(*) FILTER (WHERE status='pending') AS pending, \
@@ -519,11 +536,83 @@ impl OrderBookStorage {
         filter: &TradeFilter,
         page: &Page,
     ) -> Result<Vec<SettlementRecord>, StorageError> {
+        let mut query = self.settlements_where(filter);
+        pg::paginate(&mut query, "s.sequence", page);
+        let rows = query.build().fetch_all(&self.pool).await?;
+        rows.into_iter().map(decode).collect()
+    }
+
+    /// Visit the settlements `filter` and the cursor of `page` select, in `page` order,
+    /// until `visit` returns `false`. `page.limit` is ignored: rows are streamed, so the
+    /// walk stops reading as soon as `visit` is satisfied.
+    pub async fn scan_settlements(
+        &self,
+        filter: &TradeFilter,
+        page: &Page,
+        mut visit: impl FnMut(SettlementRecord) -> bool + Send,
+    ) -> Result<(), StorageError> {
+        let mut query = self.settlements_where(filter);
+        if let Some(index) = page.index {
+            query.push(if page.ascending { " AND s.sequence > " } else { " AND s.sequence < " });
+            query.push_bind(index);
+        }
+        query.push(if page.ascending {
+            " ORDER BY s.sequence ASC"
+        } else {
+            " ORDER BY s.sequence DESC"
+        });
+        let mut rows = query.build().fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
+            if !visit(decode(row)?) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Visit the confirmed settlements of `condition` that confirmed before `until` (Unix
+    /// seconds, exclusive), most recent confirmation first and by descending sequence
+    /// within a second, until `visit` returns `false`. Each comes with its confirmation
+    /// time: `confirmed_at`, or `committed_at` for rows finalized before it was recorded.
+    pub async fn scan_confirmed(
+        &self,
+        condition: ConditionId,
+        until: Option<u64>,
+        mut visit: impl FnMut(u64, SettlementRecord) -> bool + Send,
+    ) -> Result<(), StorageError> {
+        let mut query = QueryBuilder::<Postgres>::new(format!(
+            "SELECT * FROM (SELECT {SETTLEMENT_COLUMNS}, {CONFIRMED_AT} AS confirmed_at \
+             FROM settlements s WHERE s.chain_id = "
+        ));
+        query
+            .push_bind(&self.chain_id)
+            .push(" AND s.exchange = ")
+            .push_bind(self.exchange.to_vec())
+            .push(" AND s.condition_id = ")
+            .push_bind(condition.0.to_vec())
+            .push(" AND s.status = 'confirmed') c");
+        if let Some(until) = until {
+            query.push(" WHERE c.confirmed_at < ").push_bind(clock(until));
+        }
+        query.push(" ORDER BY c.confirmed_at DESC, c.sequence DESC");
+        let mut rows = query.build().fetch(&self.pool);
+        while let Some(row) = rows.try_next().await? {
+            let at = unsigned(row.try_get("confirmed_at")?, "stored confirmed_at is negative")?;
+            if !visit(at, decode(row)?) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// `SELECT` of this chain and Exchange's settlements (aliased `s`) narrowed by `filter`;
+    /// ordering and limits are left to the caller.
+    fn settlements_where(&self, filter: &TradeFilter) -> QueryBuilder<'static, Postgres> {
         let mut query = QueryBuilder::<Postgres>::new(format!(
             "SELECT {SETTLEMENT_COLUMNS} FROM settlements s WHERE s.chain_id = "
         ));
         query
-            .push_bind(&self.chain_id)
+            .push_bind(self.chain_id.clone())
             .push(" AND s.exchange = ")
             .push_bind(self.exchange.to_vec());
         if let Some(condition) = filter.condition {
@@ -541,9 +630,13 @@ impl OrderBookStorage {
                 .push_bind(hash.to_vec())
                 .push(")");
         }
-        pg::paginate(&mut query, "s.sequence", page);
-        let rows = query.build().fetch_all(&self.pool).await?;
-        rows.into_iter().map(decode).collect()
+        if let Some(statuses) = filter.statuses {
+            query
+                .push(" AND s.status = ANY(")
+                .push_bind(statuses.iter().map(|status| status.as_str()).collect::<Vec<_>>())
+                .push(")");
+        }
+        query
     }
 
     /// Record an unfinalized receipt for the envelope with `transaction_hash`: an unmined or
@@ -1313,6 +1406,11 @@ impl SettlementGuard {
 /// `status` is the authoritative lifecycle state; the copy inside `record` is only kept for
 /// older readers.
 const SETTLEMENT_COLUMNS: &str = "s.sequence, s.status, s.record, s.raw_transaction";
+
+/// Confirmation time of a settlement row `s` in Unix seconds: `confirmed_at`, falling back to
+/// `committed_at` (and zero) for legacy rows that never recorded it.
+const CONFIRMED_AT: &str = "COALESCE((s.record->>'confirmed_at')::BIGINT, \
+     (s.record->>'committed_at')::BIGINT, 0)";
 
 /// Predicate selecting the settlement (aliased `s`) that owns the envelope hash bound as
 /// `$3`: the current hash, or any attempt recorded in `settlement_envelopes`.

@@ -1,4 +1,5 @@
-//! Maker-signed cancellations: EIP-712 hashing and signature verification.
+//! Maker-signed cancellations and authorizations: EIP-712 hashing and signature
+//! verification.
 //!
 //! Mirrors Better Infra's `OrderbookCancels.ts`. The Exchange never accepts these types, so a
 //! cancel signature cannot be replayed on-chain. The Exchange is still the `verifyingContract`
@@ -14,7 +15,7 @@ use alloy::{
 };
 use book_types::SignatureType;
 
-use crate::types::rpc::{CancelAll, CancelMarket, CancelOrders};
+use crate::types::rpc::{Authorization, CancelAll, CancelMarket, CancelOrders};
 
 /// EIP-712 domain name shared with the TypeScript client.
 pub(crate) const DOMAIN_NAME: &str = "localxyz Orderbook";
@@ -26,6 +27,10 @@ const ERC1271_MAGIC: FixedBytes<4> = fixed_bytes!("1626ba7e");
 // Signing schemas only; these structs never reach a contract ABI.
 mod eip712 {
     alloy::sol! {
+        struct Authorize {
+            uint256 timestamp;
+        }
+
         struct CancelAll {
             uint256 timestamp;
         }
@@ -48,9 +53,11 @@ alloy::sol! {
     }
 }
 
-/// Any cancellation message a maker can sign.
+/// Any cancellation or authorization message a maker can sign.
 #[derive(Clone, Copy, Debug)]
 pub enum CancelRequest<'a> {
+    /// Let the maker read its own orders' signatures.
+    Authorize(&'a Authorization),
     /// Withdraw the named orders.
     Orders(&'a CancelOrders),
     /// Withdraw every live order in one condition accepted at or before a timestamp.
@@ -65,6 +72,13 @@ impl CancelRequest<'_> {
         let cancel = match self {
             Self::Orders(cancel) => {
                 return (cancel.maker, &cancel.signature, cancel.signature_type);
+            }
+            Self::Authorize(authorization) => {
+                return (
+                    authorization.maker,
+                    &authorization.signature,
+                    authorization.signature_type,
+                );
             }
             Self::Market(cancel) => &cancel.cancel,
             Self::All(cancel) => cancel,
@@ -109,6 +123,10 @@ fn market_message(cancel: &CancelMarket) -> eip712::CancelMarket {
 pub(crate) fn signing_hash(request: &CancelRequest<'_>, chain_id: u64, exchange: Address) -> B256 {
     let domain = domain(chain_id, exchange);
     match request {
+        CancelRequest::Authorize(authorization) => {
+            eip712::Authorize { timestamp: U256::from(authorization.timestamp) }
+                .eip712_signing_hash(&domain)
+        }
         CancelRequest::Orders(cancel) => {
             eip712::CancelOrders { orderHashes: cancel.hashes.clone() }.eip712_signing_hash(&domain)
         }
@@ -185,6 +203,10 @@ mod tests {
     #[test]
     fn type_hashes_match_canonical_type_strings() {
         assert_eq!(
+            eip712::Authorize { timestamp: U256::ZERO }.eip712_type_hash(),
+            keccak256("Authorize(uint256 timestamp)")
+        );
+        assert_eq!(
             eip712::CancelAll { timestamp: U256::ZERO }.eip712_type_hash(),
             keccak256("CancelAll(uint256 timestamp)")
         );
@@ -218,6 +240,23 @@ mod tests {
             keccak256([&[0x19, 0x01][..], separator.as_slice(), struct_hash.as_slice()].concat());
         assert_eq!(signing_hash(&CancelRequest::Orders(&cancel), CHAIN_ID, EXCHANGE), expected);
         assert_ne!(signing_hash(&CancelRequest::Orders(&cancel), CHAIN_ID + 1, EXCHANGE), expected);
+    }
+
+    #[test]
+    fn authorize_hash_matches_the_ts_typed_data() {
+        // `TypedData.getSignPayload(OrderbookCancels.authorize(...))` in packages/market.
+        let authorization = Authorization {
+            maker: Address::ZERO,
+            signature: Bytes::new(),
+            signature_type: SignatureType::Eoa,
+            timestamp: 1_700_000_000,
+        };
+        assert_eq!(
+            signing_hash(&CancelRequest::Authorize(&authorization), CHAIN_ID, EXCHANGE),
+            "0x0e51f25c38dfba3fe22508f318abe773dc4ccee416d50a1e7669356a6bf2794e"
+                .parse::<B256>()
+                .unwrap()
+        );
     }
 
     #[test]

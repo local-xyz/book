@@ -1,7 +1,7 @@
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, U256};
 use serde::{Deserialize, Serialize};
 
-use super::{ConditionId, MatchKind, Order};
+use super::{ConditionId, MatchKind, Order, Side, SignatureType};
 
 /// Requested lifetime and execution policy for an order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +15,18 @@ pub enum OrderType {
     Fok,
     /// Fill available liquidity on arrival and cancel the remainder.
     Fak,
+}
+
+/// Where a taker may fill: the book alone, or the book then the condition's pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Routing {
+    /// The book alone; what an absent `routing` means.
+    Book,
+    /// The book, then the condition's pool for the remainder. This service settles no pool
+    /// leg itself, so a `hybrid` order fills from the book alone, as a `hybrid` order on a
+    /// condition without a pool does. It is refused with `postOnly`.
+    Hybrid,
 }
 
 /// Current lifecycle state of an accepted order.
@@ -34,6 +46,64 @@ pub enum OrderStatus {
     Invalid,
 }
 
+/// The signed order of an [`OrderEntry`]: [`Order`] with `signature` present only for its
+/// maker (a request carrying the maker's `authorization`, the maker's own submission, or its
+/// signed cancel), so nobody else can resubmit a withdrawn order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryOrder {
+    /// Signed builder code.
+    pub builder: B256,
+    /// Account supplying the maker asset.
+    pub maker: Address,
+    /// Maximum maker asset spend.
+    pub maker_amount: U256,
+    /// Signed metadata hash.
+    pub metadata: B256,
+    /// Unique salt.
+    pub salt: U256,
+    /// Asset direction.
+    pub side: Side,
+    /// Signature bytes; absent for readers other than the maker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<Bytes>,
+    /// Signature verification method.
+    pub signature_type: SignatureType,
+    /// Signer; Exchange requires this to equal the maker.
+    pub signer: Address,
+    /// Target taker asset amount at the limit price.
+    pub taker_amount: U256,
+    /// Signed creation timestamp; this is not an expiry.
+    pub timestamp: U256,
+    /// ERC1155 position identifier.
+    pub token_id: U256,
+}
+
+impl EntryOrder {
+    /// `order` as its maker sees it, with the signature.
+    pub fn signed(order: &Order) -> Self {
+        Self { signature: Some(order.signature.clone()), ..Self::redacted(order) }
+    }
+
+    /// `order` as anyone but its maker sees it, without the signature.
+    pub fn redacted(order: &Order) -> Self {
+        Self {
+            builder: order.builder,
+            maker: order.maker,
+            maker_amount: order.maker_amount,
+            metadata: order.metadata,
+            salt: order.salt,
+            side: order.side,
+            signature: None,
+            signature_type: order.signature_type,
+            signer: order.signer,
+            taker_amount: order.taker_amount,
+            timestamp: order.timestamp,
+            token_id: order.token_id,
+        }
+    }
+}
+
 /// An accepted order and its current lifecycle state (`Entry` in the TS schema).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,8 +113,8 @@ pub struct OrderEntry {
     pub expiration: Option<u64>,
     /// EIP-712 order hash.
     pub hash: B256,
-    /// Original signed order.
-    pub order: Order,
+    /// Original signed order; `signature` only for its maker.
+    pub order: EntryOrder,
     /// Requested order policy.
     pub order_type: OrderType,
     /// Acceptance time in Unix seconds.
@@ -60,13 +130,13 @@ pub struct OrderEntry {
     pub status: OrderStatus,
 }
 
-/// One party's contribution to a confirmed trade.
+/// One party's contribution to a trade (`Party` in the TS schema).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TradeParty {
     /// Maker account address.
     pub address: Address,
-    /// Asset quantity spent by this order.
+    /// Asset quantity spent by this order: collateral for a buy, positions for a sell.
     pub amount: U256,
     /// Order hash.
     pub hash: B256,
@@ -83,54 +153,121 @@ pub struct MakerParty {
     pub kind: MatchKind,
 }
 
-/// Settlement lifecycle state of a trade: `matched → mined → confirmed | failed`.
+/// Where a trade's settlement is, as `getTrades` filters on it (`TradeStatus` in the TS
+/// schema). Each is a [`TradeSettlement`] variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TradeStatus {
-    /// The signed settlement is persisted with its reservations, before or after broadcast.
-    Matched,
-    /// A receipt was observed at `latest`; not yet finalized and may still reorg.
-    Mined,
-    /// The receipt is in a finalized canonical block and the fills are applied.
+    /// Committed and signed; no receipt has been observed and the committed envelope has
+    /// not been replaced.
+    Pending,
+    /// A receipt was observed but is not finalized, or the envelope was fee-bumped.
+    Submitted,
+    /// The finalized receipt succeeded and the fills are applied.
     Confirmed,
-    /// No receipt yet and the current envelope is a fee-bumped replacement of the committed
-    /// bytes (same calldata and nonce); `transactionHash` names the replacement.
-    Retrying,
-    /// The settlement reverted in a finalized block and its reservations were released.
+    /// The settlement reverted in a finalized block, or its nonce was consumed by another
+    /// transaction; the reservations went back to the book.
     Failed,
 }
 
-/// One committed `matchOrders` settlement and its current lifecycle state.
+/// The pool leg of a trade whose maker is the operator's own order (`Backstop` in the TS
+/// schema). This service settles no pool leg, so it never reports one; the type decodes
+/// trades of operators that do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TradeBackstop {
+    /// Collateral the pool took (`buy`) or paid (`sell`), in collateral base units.
+    pub collateral: U256,
+    /// Pool address.
+    pub pool: Address,
+    /// Shares the pool minted (`buy`) or burned (`sell`).
+    pub shares: U256,
+}
+
+/// The fields a trade carries in each status; the wire discriminates on `status`.
+///
+/// `bundleId` is the TS operator's relay bundle id. This operator settles directly with its
+/// own signed `matchOrders` transaction, so the identifier it reports is that settlement's
+/// transaction hash: the current envelope's, which changes on each fee bump, and once the
+/// trade is decided, the one that was included.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "lowercase")]
+pub enum TradeSettlement {
+    /// Committed and signed; not yet observed on chain.
+    Pending {},
+    /// Observed but not final, or replaced by a fee-bumped envelope.
+    #[serde(rename_all = "camelCase")]
+    Submitted {
+        /// Hash of the settlement transaction's current envelope.
+        bundle_id: String,
+    },
+    /// Landed on chain in a finalized block.
+    #[serde(rename_all = "camelCase")]
+    Confirmed {
+        /// Hash of the included settlement transaction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bundle_id: Option<String>,
+        /// Operator clock when the finalized receipt was applied, in Unix seconds.
+        timestamp: u64,
+        /// The included settlement transaction.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transaction_hash: Option<B256>,
+    },
+    /// Did not land; the fills returned to the book.
+    #[serde(rename_all = "camelCase")]
+    Failed {
+        /// Hash of the reverted settlement transaction; absent when no envelope of the
+        /// settlement was included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bundle_id: Option<String>,
+        /// Why the settlement failed.
+        reason: String,
+    },
+}
+
+impl TradeSettlement {
+    /// The status this variant is reported under.
+    pub const fn status(&self) -> TradeStatus {
+        match self {
+            Self::Pending {} => TradeStatus::Pending,
+            Self::Submitted { .. } => TradeStatus::Submitted,
+            Self::Confirmed { .. } => TradeStatus::Confirmed,
+            Self::Failed { .. } => TradeStatus::Failed,
+        }
+    }
+}
+
+/// One committed `matchOrders` settlement: a taker order against the maker orders it
+/// crossed, and how far its settlement got.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Trade {
-    /// Fee-bumped replacements of the settlement transaction so far. Omitted while zero,
-    /// which is the committed envelope.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub attempt: u32,
+    /// Pool leg; never set by this service (see [`TradeBackstop`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backstop: Option<TradeBackstop>,
     /// Condition the trade settles in, for any market module.
     pub condition_id: ConditionId,
-    /// Operator clock when the finalized receipt was applied, in Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confirmed_at: Option<u64>,
+    /// `keccak256(abi.encode(takerHash, makerHashes, makerFillAmounts, sequence))`, the TS
+    /// operator's proposal id. Stable across restarts.
+    pub id: B256,
     /// Maker contributions in matching order.
     pub makers: Vec<MakerParty>,
     /// Trade event sequence, encoded as a JSON number.
     pub sequence: u64,
-    /// Current settlement state.
-    pub status: TradeStatus,
+    /// The operator account that signs and pays for the settlement transaction.
+    pub settler: Address,
     /// Taker contribution.
     pub taker: TradeParty,
-    /// When the operator committed the settlement, in Unix seconds.
-    pub timestamp: u64,
-    /// Hash of the settlement's current transaction envelope. It changes on each fee bump
-    /// (while `matched` or `retrying`) and is fixed once the trade is `confirmed` or `failed`,
-    /// when it names the envelope that was included.
-    pub transaction_hash: B256,
+    /// Status and the fields it carries, flattened into the wire object.
+    #[serde(flatten)]
+    pub settlement: TradeSettlement,
 }
 
-fn is_zero(value: &u32) -> bool {
-    *value == 0
+impl Trade {
+    /// Reported status.
+    pub const fn status(&self) -> TradeStatus {
+        self.settlement.status()
+    }
 }
 
 /// Aggregate resting shares at one price (`Level` in the TS schema).
@@ -151,4 +288,64 @@ pub struct PriceLevels {
     pub asks: Vec<PriceLevel>,
     /// Bids in descending price order.
     pub bids: Vec<PriceLevel>,
+}
+
+/// Width of a candle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Interval {
+    /// One minute.
+    #[serde(rename = "1m")]
+    OneMinute,
+    /// Five minutes.
+    #[serde(rename = "5m")]
+    FiveMinutes,
+    /// Fifteen minutes.
+    #[serde(rename = "15m")]
+    FifteenMinutes,
+    /// One hour.
+    #[serde(rename = "1h")]
+    OneHour,
+    /// Four hours.
+    #[serde(rename = "4h")]
+    FourHours,
+    /// One day.
+    #[serde(rename = "1d")]
+    OneDay,
+}
+
+impl Interval {
+    /// Seconds a candle of this interval spans.
+    pub const fn seconds(self) -> u64 {
+        match self {
+            Self::OneMinute => 60,
+            Self::FiveMinutes => 300,
+            Self::FifteenMinutes => 900,
+            Self::OneHour => 3_600,
+            Self::FourHours => 14_400,
+            Self::OneDay => 86_400,
+        }
+    }
+}
+
+/// The confirmed trades of one condition whose settlement confirmed inside one interval.
+/// Prices are YES prices in collateral per share scaled to six decimals: what each taker
+/// paid or received per share as the Exchange settled it, and its complement for a trade on
+/// NO.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Candle {
+    /// Price of the last trade confirmed in the interval.
+    pub close: U256,
+    /// Collateral the takers paid or received, in collateral base units.
+    pub collateral: U256,
+    /// Highest price in the interval.
+    pub high: U256,
+    /// Lowest price in the interval.
+    pub low: U256,
+    /// Price of the first trade confirmed in the interval.
+    pub open: U256,
+    /// Shares the takers bought or sold, of either outcome, in share base units.
+    pub shares: U256,
+    /// When the interval opens: a multiple of its width in seconds.
+    pub timestamp: u64,
 }

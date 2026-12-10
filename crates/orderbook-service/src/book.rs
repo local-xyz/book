@@ -32,6 +32,8 @@ use admission::{
 mod settlement;
 use settlement::RecoveryStats;
 pub(crate) use settlement::RecoveryTask;
+mod candles;
+mod reads;
 
 use crate::{
     Config, QuoteError, QuoteService,
@@ -43,14 +45,13 @@ use crate::{
     operator::{Estimate, Operator},
     storage::{
         NewPermit, NewSettlement, OrderBookStorage, OrderFilter, OrderRecord, Page,
-        SettlementRecord, StorageError, StoredOrder, TradeFilter,
+        SettlementRecord, StorageError, StoredOrder,
     },
     types::rpc::{
-        BackstopDepth, BackstopRequest, CancelAll, CancelMarket, CancelOrders, Capabilities,
-        CapabilitiesBackstop, CapabilitiesBackstopPermits, CapabilitiesSettlements,
-        GetBookResponse, GetOrdersParameters, GetTradesParameters, MAX_HASHES, MAX_LIMIT,
-        MAX_TIMESTAMP_LEAD, NotCancelled, OrderStatus, OrderType, PageParameters, PriceLevel,
-        PriceLevels, Rejection, SortDirection, SubmitOrderParameters,
+        Authorization, BackstopDepth, BackstopRequest, CancelAll, CancelMarket, CancelOrders,
+        Contracts, GetBookResponse, GetOrdersParameters, MAX_HASHES, MAX_LIMIT, MAX_TIMESTAMP_LEAD,
+        NotCancelled, OrderStatus, OrderType, PageParameters, PriceLevel, PriceLevels, Rejection,
+        SortDirection, SubmitOrderParameters,
     },
 };
 
@@ -154,6 +155,8 @@ struct State {
     exchange: Exchange<DynProvider>,
     storage: OrderBookStorage,
     chain_id: u64,
+    /// The market stack reported by `getCapabilities`, verified at startup.
+    contracts: Contracts,
     quotes: QuoteService,
     /// Permits for submissions and cancellations, which take the settlement lock.
     submit_slots: Semaphore,
@@ -163,7 +166,7 @@ struct State {
     read_concurrency: u32,
     timeout: Duration,
     ready: AtomicBool,
-    /// Process-local recovery worker statistics reported by `getCapabilities`.
+    /// Process-local recovery worker statistics reported by `health`.
     recovery: RecoveryStats,
     /// Operator clock when this process started (unix seconds). A broadcast recorded before
     /// it belongs to an earlier process and does not delay the first resend after a restart.
@@ -251,6 +254,7 @@ impl BookService {
                 exchange,
                 storage,
                 chain_id: admission.chain_id,
+                contracts: admission.contracts,
                 quotes,
                 submit_slots: Semaphore::new(permits(admission.max_concurrent_requests)),
                 submit_concurrency: admission.max_concurrent_requests,
@@ -280,6 +284,10 @@ impl BookService {
             }
             if provider.get_code_at(admission.exchange).await?.is_empty() {
                 return Err(BookError::Startup("Exchange has no deployed code".into()));
+            }
+            let exchange = Exchange::new(admission.exchange, provider.clone());
+            if let Err(mismatch) = exchange.verify_contracts(&admission.contracts).await? {
+                return Err(BookError::Startup(mismatch.to_string()));
             }
             let storage = OrderBookStorage::connect(
                 &admission.database_url,
@@ -326,14 +334,7 @@ impl BookService {
             };
             Ok(Self::new(
                 config,
-                Dependencies {
-                    storage,
-                    exchange: Exchange::new(admission.exchange, provider),
-                    chain,
-                    operator,
-                    backstop,
-                    quotes,
-                },
+                Dependencies { storage, exchange, chain, operator, backstop, quotes },
             ))
         };
         tokio::time::timeout(admission.request_timeout, startup)
@@ -373,7 +374,7 @@ impl BookService {
     }
 
     /// Run `work` under a permit and the request deadline without the readiness check, so
-    /// `getCapabilities` can still answer (and report `ready: false`) while requests drain.
+    /// `health` can still answer (and report `halted: true`) while requests drain.
     async fn limited<T>(
         &self,
         slots: &Semaphore,
@@ -486,8 +487,12 @@ impl BookService {
         tracing::Span::current().record("order", tracing::field::display(id));
         let condition = self.check_shape(&order)?;
         self.check_backstop_request(execution, condition)?;
+        if parameters.authorization.as_ref().is_some_and(|auth| auth.maker != order.maker) {
+            return Err(BookError::invalid("authorization is not from the order's maker"));
+        }
         self.bounded(&self.state.submit_slots, async {
             let state = &*self.state;
+            self.viewer(parameters.authorization.as_ref()).await?;
             let limits = self.limits();
             // ---- facts at a pinned block (I/O) ----
             let existing = state.storage.get(id).await?;
@@ -1024,16 +1029,24 @@ impl BookService {
         Err(BookError::retry("liquidity changed; retry"))
     }
 
-    /// Read one accepted order or report it as unknown.
+    /// Read one accepted order or report it as unknown, with the maker `authorization`
+    /// proves ([`Self::viewer`]).
     #[tracing::instrument(skip_all, fields(order = %hash))]
-    pub(crate) async fn get_order(&self, hash: B256) -> Result<StoredOrder, BookError> {
+    pub(crate) async fn get_order(
+        &self,
+        hash: B256,
+        authorization: Option<&Authorization>,
+    ) -> Result<(StoredOrder, Option<Address>), BookError> {
         self.bounded(&self.state.read_slots, async {
-            self.state.storage.get(hash).await?.ok_or(BookError::NotFound)
+            let viewer = self.viewer(authorization).await?;
+            let stored = self.state.storage.get(hash).await?.ok_or(BookError::NotFound)?;
+            Ok((stored, viewer))
         })
         .await
     }
 
-    /// List accepted orders by condition, maker, and status with an exclusive sequence cursor.
+    /// List accepted orders by condition, maker, and status with an exclusive sequence
+    /// cursor, with the maker `authorization` proves ([`Self::viewer`]).
     #[tracing::instrument(
         skip_all,
         fields(
@@ -1045,7 +1058,7 @@ impl BookService {
     pub(crate) async fn list_orders(
         &self,
         parameters: GetOrdersParameters,
-    ) -> Result<Vec<StoredOrder>, BookError> {
+    ) -> Result<(Vec<StoredOrder>, Option<Address>), BookError> {
         let page = page(&parameters.page)?;
         let filter = OrderFilter {
             condition: parameters.condition_id,
@@ -1053,32 +1066,8 @@ impl BookService {
             status: parameters.status,
         };
         self.bounded(&self.state.read_slots, async {
-            Ok(self.state.storage.list_orders(&filter, &page, Self::now()).await?)
-        })
-        .await
-    }
-
-    /// List settlements by party, condition, and order with an exclusive sequence cursor.
-    #[tracing::instrument(
-        skip_all,
-        fields(
-            condition = ?parameters.condition_id.map(|condition| condition.0),
-            account = ?parameters.account,
-            order = ?parameters.hash,
-        )
-    )]
-    pub(crate) async fn list_trades(
-        &self,
-        parameters: GetTradesParameters,
-    ) -> Result<Vec<SettlementRecord>, BookError> {
-        let page = page(&parameters.page)?;
-        let filter = TradeFilter {
-            account: parameters.account,
-            condition: parameters.condition_id,
-            hash: parameters.hash,
-        };
-        self.bounded(&self.state.read_slots, async {
-            Ok(self.state.storage.list_settlements(&filter, &page).await?)
+            let viewer = self.viewer(parameters.authorization.as_ref()).await?;
+            Ok((self.state.storage.list_orders(&filter, &page, Self::now()).await?, viewer))
         })
         .await
     }
@@ -1251,54 +1240,6 @@ impl BookService {
             }
             Err(error) => Err(error.into()),
         }
-    }
-
-    /// Chain, Exchange, operator, live order count, last event sequence, unresolved
-    /// settlements, recovery worker status, and backstop status. Two storage round trips
-    /// (three with a backstop, for the permit counts) and no chain calls; answers during
-    /// shutdown (with `ready: false`) until the read permits drain.
-    #[tracing::instrument(skip_all)]
-    pub(crate) async fn get_capabilities(&self) -> Result<Capabilities, BookError> {
-        self.limited(&self.state.read_slots, async {
-            let state = &*self.state;
-            let now = Self::now();
-            let counts = state.storage.book_counts().await?;
-            let unresolved = state.storage.unresolved_summary().await?;
-            let backstop = match &state.backstop {
-                None => CapabilitiesBackstop::default(),
-                Some(backstop) => {
-                    let permits = state.storage.permit_counts().await?;
-                    CapabilitiesBackstop {
-                        permits: CapabilitiesBackstopPermits {
-                            consumed: permits.consumed,
-                            expired: permits.expired,
-                            issued: permits.issued,
-                        },
-                        ..backstop.get_capabilities()
-                    }
-                }
-            };
-            Ok(Capabilities {
-                backstop,
-                chain_id: state.chain_id,
-                exchange: *state.exchange.address(),
-                operator: state.operator.address(),
-                orders: counts.orders,
-                ready: state.ready.load(Ordering::Acquire),
-                recovery: state.recovery.snapshot(),
-                sequence: counts.sequence,
-                settlements: CapabilitiesSettlements {
-                    mined: unresolved.mined,
-                    oldest_pending_age: unresolved
-                        .oldest_pending_committed_at
-                        .map(|committed_at| now.saturating_sub(committed_at)),
-                    pending: unresolved.pending,
-                    retrying: unresolved.retrying,
-                },
-                timestamp: now,
-            })
-        })
-        .await
     }
 }
 

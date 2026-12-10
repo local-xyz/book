@@ -1,5 +1,10 @@
 {
   "id": 1,
   "jsonrpc": "2.0",
-  "method": "orderbook_getCapabilities"
+  "method": "orderbook_getCapabilities",
+  "params": [
+    [
+      31337
+    ]
+  ]
 }

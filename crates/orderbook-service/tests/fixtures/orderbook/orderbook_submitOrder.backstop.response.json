@@ -43,6 +43,7 @@
     "trades": [
       {
         "conditionId": "0x12121212121212121212121212121212121212121212121212121212121212",
+        "id": "0x6666666666666666666666666666666666666666666666666666666666666666",
         "makers": [
           {
             "address": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -52,14 +53,13 @@
           }
         ],
         "sequence": 5,
-        "status": "matched",
+        "settler": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199",
+        "status": "pending",
         "taker": {
           "address": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "amount": "0x5b8d80",
           "hash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-        },
-        "timestamp": 1700000002,
-        "transactionHash": "0x3333333333333333333333333333333333333333333333333333333333333333"
+        }
       }
     ]
   }

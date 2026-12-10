@@ -22,7 +22,7 @@ use book_types::{Collateral, ConditionId, Module, SHARE, Shares, Side};
 use super::*;
 use crate::{
     cancel::{CancelError, CancelRequest},
-    chain::{FinalizedBlock, PermitDigests, PoolReads, PoolState},
+    chain::{FinalizedBlock, PermitDigests, PoolReads, PoolState, PoolStatus},
     exchange::PreparedMatch,
     operator::{Estimate, NonceOwner, OperatorError, ReceiptStatus, SignedSubmission},
     storage::{PermitRecord, SettlementRecord},
@@ -290,6 +290,23 @@ impl Chain for FakeChain {
         assert_eq!((pool, block), (POOL, BLOCK));
         self.state.clone().ok_or_else(|| TransportError::local_usage_str("pool unreachable").into())
     }
+
+    async fn collateral_balance(
+        &self,
+        _token: Address,
+        _account: Address,
+        _block: B256,
+    ) -> Result<U256, alloy::contract::Error> {
+        Err(TransportError::local_usage_str("no collateral in the backstop script").into())
+    }
+
+    async fn pool_status(
+        &self,
+        _pool: Address,
+        _block: B256,
+    ) -> Result<PoolStatus, alloy::contract::Error> {
+        Err(TransportError::local_usage_str("no pool status in the backstop script").into())
+    }
 }
 
 /// Connect a backstop over `chain` for `pools` with a `lifetime` second permit lifetime,
@@ -336,7 +353,7 @@ async fn connect_registers_vouched_pools_through_the_port() {
         }
     );
     assert!(backstop.pool(ConditionId(FixedBytes([0u8; 31]))).is_none());
-    let capabilities = backstop.get_capabilities();
+    let capabilities = backstop.diagnostics();
     assert!(capabilities.enabled);
     assert_eq!(
         (capabilities.policy, capabilities.signer, capabilities.pools),

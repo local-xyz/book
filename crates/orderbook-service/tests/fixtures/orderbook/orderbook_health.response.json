@@ -1,0 +1,28 @@
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "accounts": [
+      {
+        "address": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199",
+        "float": "0x3b9aca00"
+      }
+    ],
+    "float": "0x3b9aca00",
+    "halted": false,
+    "operator": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199",
+    "orders": 1,
+    "pending": 0,
+    "pools": [
+      {
+        "address": "0x3000000000000000000000000000000000000003",
+        "conditionId": "0x12121212121212121212121212121212121212121212121212121212121212",
+        "funded": true,
+        "paused": false,
+        "settler": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199"
+      }
+    ],
+    "sequence": 3,
+    "timestamp": 1700000002
+  }
+}

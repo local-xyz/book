@@ -1,0 +1,54 @@
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "accounts": [
+      {
+        "address": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199",
+        "float": "0x3b9aca00"
+      }
+    ],
+    "float": "0x3b9aca00",
+    "halted": false,
+    "operator": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199",
+    "orders": 1,
+    "pending": 0,
+    "pools": [
+      {
+        "address": "0x3000000000000000000000000000000000000003",
+        "conditionId": "0x12121212121212121212121212121212121212121212121212121212121212",
+        "funded": true,
+        "paused": false,
+        "settler": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199"
+      }
+    ],
+    "sequence": 3,
+    "timestamp": 1700000002,
+    "diagnostics": {
+      "backstop": {
+        "enabled": true,
+        "permits": {
+          "consumed": 1,
+          "expired": 0,
+          "issued": 2
+        },
+        "policy": "0x7777777777777777777777777777777777777777",
+        "pools": 1,
+        "signer": "0xa0ee7a142d267c1f36714e4a8f75612f20a79720"
+      },
+      "recovery": {
+        "owner": true,
+        "broadcastFailures": 0,
+        "lastErrorAt": null,
+        "lastPassAt": 1700000001,
+        "lastPassDurationMs": 4
+      },
+      "settlements": {
+        "mined": 0,
+        "oldestPendingAge": null,
+        "pending": 0,
+        "retrying": 0
+      }
+    }
+  }
+}

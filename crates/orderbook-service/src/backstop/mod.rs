@@ -34,7 +34,7 @@ use crate::{
     chain::{Chain, OpenQuote, PermitEvidence, PoolQuote, PoolTrade, RevertName},
     config::BackstopConfig,
     metrics::BackstopQuoteResult,
-    types::rpc::{BackstopDepth, BackstopMarginal, BackstopQuote, CapabilitiesBackstop},
+    types::rpc::{BackstopDepth, BackstopMarginal, BackstopQuote, HealthBackstop},
 };
 
 pub mod permit;
@@ -353,10 +353,17 @@ impl Backstop {
         self.registry.len()
     }
 
-    /// `capabilities.backstop` for a connected backstop, without permit counts (storage owns
-    /// those; the integrator fills `permits`).
-    pub fn get_capabilities(&self) -> CapabilitiesBackstop {
-        CapabilitiesBackstop {
+    /// Every registered pool, by ascending pool address.
+    pub fn registered(&self) -> Vec<&PoolInfo> {
+        let mut pools: Vec<_> = self.registry.iter().collect();
+        pools.sort_unstable_by_key(|info| info.pool);
+        pools
+    }
+
+    /// `diagnostics.backstop` of `orderbook_health` for a connected backstop, without permit
+    /// counts (storage owns those; the integrator fills `permits`).
+    pub fn diagnostics(&self) -> HealthBackstop {
+        HealthBackstop {
             enabled: true,
             permits: Default::default(),
             policy: Some(self.policy),

@@ -32,11 +32,13 @@ use book_service::{
     AdmissionConfig, BackstopConfig, Config, OrderBookService, QuoteService, SettlementConfig,
     contracts::lmsr::{BinaryLmsr, TradingPolicy},
     exchange::{Exchange, ExchangeContract},
-    rpc::OrderBookApiClient,
+    rpc::{ABANDONED, OrderBookApiClient, REVERTED},
+    storage::{OrderBookStorage, Page, SettlementRecord, SettlementStatus, TradeFilter},
     types::rpc::{
-        BackstopRequest, GetOrderParameters, GetTradesParameters, OrderEntry, OrderStatus,
-        OrderType, PageParameters, Rejection, RejectionData, SortDirection, SubmitOrderParameters,
-        SubmitOrderResponse, Trade, TradeStatus,
+        BackstopRequest, Contracts, GetOrderParameters, GetTradesParameters, HealthDiagnostics,
+        OrderEntry, OrderStatus, OrderType, PageParameters, Rejection, RejectionData,
+        SortDirection, SubmitOrderParameters, SubmitOrderResponse, Trade, TradeSettlement,
+        TradeStatus,
     },
 };
 use book_types::{
@@ -343,6 +345,8 @@ pub(crate) struct Harness {
     pub config: Config,
     database_name: String,
     admin: sqlx::PgPool,
+    /// The service's ledger, opened on first use (after a service has migrated it).
+    ledger: tokio::sync::OnceCell<OrderBookStorage>,
 }
 
 impl std::ops::Deref for Harness {
@@ -511,6 +515,22 @@ impl Chain {
         }
     }
 
+    /// The fixture's market stack. The fixture deploys no router or collateral ramps, and
+    /// the service cannot check them on chain, so they are fixed placeholders.
+    pub(crate) fn contracts(&self) -> Contracts {
+        Contracts {
+            binary_module: self.fixture.binary_module,
+            collateral_offramp: Address::repeat_byte(0x0f),
+            collateral_onramp: Address::repeat_byte(0x0e),
+            collateral_token: self.fixture.collateral,
+            combinatorial_module: self.fixture.combinatorial_module,
+            exchange: self.fixture.exchange,
+            neg_risk_module: self.fixture.neg_risk_module,
+            position_manager: self.fixture.positions,
+            router: Address::repeat_byte(0x0d),
+        }
+    }
+
     /// Service configuration for this chain and `database_url`.
     pub(crate) fn config(&self, database_url: &str) -> Result<Config> {
         Ok(Config {
@@ -524,6 +544,7 @@ impl Chain {
                 rpc_url: self.anvil.endpoint_url(),
                 chain_id: CHAIN_ID,
                 exchange: self.fixture.exchange,
+                contracts: self.contracts(),
                 max_concurrent_requests: 16,
                 request_timeout: Duration::from_secs(30),
                 pool_size: None,
@@ -546,7 +567,7 @@ impl Harness {
         isolated.set_path(&database_name);
         let database_url = isolated.to_string();
         let config = chain.config(&database_url)?;
-        Ok(Self { chain, config, database_name, admin })
+        Ok(Self { chain, config, database_name, admin, ledger: Default::default() })
     }
 
     /// Enable the LMSR backstop on the fixture's policy and pool for services started next.
@@ -563,9 +584,112 @@ impl Harness {
         Ok((service, client))
     }
 
+    /// The service's durable ledger: what the wire projects trades from.
+    pub(crate) async fn ledger(&self) -> Result<&OrderBookStorage> {
+        self.ledger
+            .get_or_try_init(|| {
+                OrderBookStorage::connect(
+                    &self.config.admission.database_url,
+                    CHAIN_ID,
+                    self.fixture.exchange,
+                    2,
+                )
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    /// The ledger record at `sequence`.
+    async fn record_at(&self, sequence: u64) -> Result<SettlementRecord> {
+        let page = Page { index: Some(i64::try_from(sequence)? - 1), limit: 1, ascending: true };
+        self.ledger()
+            .await?
+            .list_settlements(&TradeFilter::default(), &page)
+            .await?
+            .pop()
+            .filter(|record| record.sequence_u64() == sequence)
+            .with_context(|| format!("no settlement at sequence {sequence}"))
+    }
+
+    /// `trade` with the ledger fields the wire does not carry.
+    pub(crate) async fn settled(&self, trade: &Trade) -> Result<Settled> {
+        Ok(Settled::new(trade.clone(), self.record_at(trade.sequence).await?))
+    }
+
+    /// Every trade known to the service, oldest first, with its ledger fields.
+    pub(crate) async fn all_settled(&self, client: &HttpClient) -> Result<Vec<Settled>> {
+        let mut settled = Vec::new();
+        for trade in all_trades(client).await? {
+            settled.push(self.settled(&trade).await?);
+        }
+        Ok(settled)
+    }
+
+    /// The trade at `sequence` as `getTrades` reports it under its `id`, paired with the
+    /// ledger record it was projected from and checked against it ([`check_projection`]).
+    /// `None` when the settlement moved between the reads.
+    async fn observe(&self, client: &HttpClient, sequence: u64) -> Result<Option<Settled>> {
+        let before = self.record_at(sequence).await?;
+        let trade = trade_by_id(client, before.trade_id(), None).await?;
+        let filtered = trade_by_id(client, trade.id, Some(trade.status())).await;
+        let after = self.record_at(sequence).await?;
+        if (before.status, before.transaction_hash) != (after.status, after.transaction_hash) {
+            return Ok(None);
+        }
+        check_projection(&trade, &after);
+        assert_eq!(filtered?, trade, "the status filter selects the trade");
+        Ok(Some(Settled::new(trade, after)))
+    }
+
+    /// Poll until the trade at `sequence` satisfies `done`. Trades are located by sequence
+    /// because a fee bump changes their transaction hash.
+    pub(crate) async fn await_sequence(
+        &self,
+        client: &HttpClient,
+        sequence: u64,
+        what: &str,
+        done: impl Fn(&Settled) -> bool,
+    ) -> Result<Settled> {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                if let Some(settled) = self.observe(client, sequence).await?
+                    && done(&settled)
+                {
+                    return Ok::<_, anyhow::Error>(settled);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .with_context(|| format!("trade {sequence} never became {what}"))?
+    }
+
+    /// Poll until the settlement with envelope `transaction_hash` is `status` in the ledger,
+    /// with `getTrades` reporting the union variant that status projects to.
+    pub(crate) async fn await_trade(
+        &self,
+        client: &HttpClient,
+        transaction_hash: B256,
+        status: SettlementStatus,
+    ) -> Result<Settled> {
+        let record = self
+            .ledger()
+            .await?
+            .settlement(transaction_hash)
+            .await?
+            .with_context(|| format!("no settlement under {transaction_hash}"))?;
+        self.await_sequence(client, record.sequence_u64(), &format!("{status:?}"), |settled| {
+            settled.status == status
+        })
+        .await
+    }
+
     /// Drop the database. Anvil and the temporary directory go with the chain.
     pub(crate) async fn finish(self) -> Result<()> {
-        let Self { chain, admin, database_name, .. } = self;
+        let Self { chain, admin, database_name, ledger, .. } = self;
+        if let Some(ledger) = ledger.into_inner() {
+            drop(ledger);
+        }
         drop(chain);
         sqlx::query(&format!("DROP DATABASE {database_name} WITH (FORCE)")).execute(&admin).await?;
         admin.close().await;
@@ -651,6 +775,11 @@ impl Chain {
         Ok(())
     }
 
+    /// Collateral balance of `owner`.
+    pub(crate) async fn collateral_balance(&self, owner: Address) -> Result<U256> {
+        Ok(Balances::new(self.fixture.collateral, &self.provider).balanceOf_0(owner).call().await?)
+    }
+
     /// On-chain fill state of an order.
     pub(crate) async fn order_status(&self, hash: B256) -> Result<(bool, U256)> {
         let status = self.exchange().getOrderStatus(hash).call().await?;
@@ -708,10 +837,12 @@ pub(crate) async fn submit(
 ) -> Result<SubmitOrderResponse, jsonrpsee::core::client::Error> {
     client
         .submit_order(SubmitOrderParameters {
+            authorization: None,
             expiration,
             order,
             order_type,
             post_only,
+            routing: None,
             backstop: None,
         })
         .await
@@ -726,10 +857,12 @@ pub(crate) async fn submit_backstop(
 ) -> Result<SubmitOrderResponse, jsonrpsee::core::client::Error> {
     client
         .submit_order(SubmitOrderParameters {
+            authorization: None,
             expiration: None,
             order,
             order_type,
             post_only: None,
+            routing: None,
             backstop: Some(BackstopRequest { slippage_bps }),
         })
         .await
@@ -750,32 +883,102 @@ pub(crate) async fn all_trades(client: &HttpClient) -> Result<Vec<Trade>> {
             account: None,
             condition_id: None,
             hash: None,
+            id: None,
+            status: None,
             page: PageParameters { index: None, limit: 1000, sort: SortDirection::Asc },
         })
         .await?)
 }
 
-/// Poll `getTrades` until the trade for `transaction_hash` reports `status`.
-pub(crate) async fn await_trade(
+/// The operator diagnostics `orderbook_health` carries.
+pub(crate) async fn diagnostics(client: &HttpClient) -> Result<HealthDiagnostics> {
+    client.health().await?.diagnostics.context("health carries diagnostics")
+}
+
+/// The trade `getTrades` reports under `id`, as `waitForTrade` asks for it, optionally
+/// filtered by `status` too.
+pub(crate) async fn trade_by_id(
     client: &HttpClient,
-    transaction_hash: B256,
-    status: TradeStatus,
+    id: B256,
+    status: Option<TradeStatus>,
 ) -> Result<Trade> {
-    tokio::time::timeout(WAIT, async {
-        loop {
-            let trades = all_trades(client).await?;
-            let trade = trades
-                .into_iter()
-                .find(|trade| trade.transaction_hash == transaction_hash)
-                .context("trade disappeared from getTrades")?;
-            if trade.status == status {
-                return Ok::<_, anyhow::Error>(trade);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut trades = client
+        .get_trades(GetTradesParameters {
+            account: None,
+            condition_id: None,
+            hash: None,
+            id: Some(id),
+            status,
+            page: PageParameters { index: None, limit: 1, sort: SortDirection::Desc },
+        })
+        .await?;
+    ensure!(trades.len() == 1, "getTrades id {id} returned {} trades", trades.len());
+    Ok(trades.remove(0))
+}
+
+/// The wire trade is the ledger record's projection: its id, settler, and the union
+/// variant's fields, with `bundleId` the settlement's transaction hash.
+pub(crate) fn check_projection(trade: &Trade, record: &SettlementRecord) {
+    assert_eq!(trade.id, record.trade_id());
+    assert_eq!(trade.sequence, record.sequence_u64());
+    assert_eq!(trade.settler, record.operator);
+    assert_eq!(trade.backstop, None);
+    let bundle_id = format!("{:#x}", record.transaction_hash);
+    let expected = match record.status {
+        SettlementStatus::Pending => TradeSettlement::Pending {},
+        SettlementStatus::Retrying | SettlementStatus::Mined => {
+            TradeSettlement::Submitted { bundle_id }
         }
-    })
-    .await
-    .with_context(|| format!("trade {transaction_hash} never reached {status:?}"))?
+        SettlementStatus::Confirmed => TradeSettlement::Confirmed {
+            bundle_id: Some(bundle_id),
+            timestamp: record.confirmed_at.expect("a confirmed settlement records its time"),
+            transaction_hash: Some(record.transaction_hash),
+        },
+        SettlementStatus::Reverted if record.receipt.is_some() => {
+            TradeSettlement::Failed { bundle_id: Some(bundle_id), reason: REVERTED.into() }
+        }
+        SettlementStatus::Reverted => {
+            TradeSettlement::Failed { bundle_id: None, reason: ABANDONED.into() }
+        }
+    };
+    assert_eq!(trade.settlement, expected, "trade {}", trade.sequence);
+}
+
+/// A wire trade and the ledger fields behind it that the wire does not carry.
+#[derive(Clone, Debug)]
+pub(crate) struct Settled {
+    /// The trade as `getTrades` or `submitOrder` reported it.
+    pub trade: Trade,
+    /// The current envelope hash.
+    pub transaction_hash: B256,
+    /// Ledger status, finer than the wire's.
+    pub status: SettlementStatus,
+    /// Fee-bumped replacements so far.
+    pub attempt: u32,
+    /// When the finalized receipt was applied.
+    pub confirmed_at: Option<u64>,
+    /// When the settlement was committed.
+    pub timestamp: u64,
+}
+
+impl Settled {
+    fn new(trade: Trade, record: SettlementRecord) -> Self {
+        Self {
+            trade,
+            transaction_hash: record.transaction_hash,
+            status: record.status,
+            attempt: record.attempt,
+            confirmed_at: record.confirmed_at,
+            timestamp: record.committed_at,
+        }
+    }
+}
+
+impl std::ops::Deref for Settled {
+    type Target = Trade;
+    fn deref(&self) -> &Trade {
+        &self.trade
+    }
 }
 
 /// Poll `getOrder` until `hash` reports `status`. Recovery closes the parties it blames in
@@ -788,7 +991,7 @@ pub(crate) async fn await_order_status(
 ) -> Result<OrderEntry> {
     tokio::time::timeout(WAIT, async {
         loop {
-            let entry = client.get_order(GetOrderParameters { hash }).await?;
+            let entry = client.get_order(GetOrderParameters { authorization: None, hash }).await?;
             if entry.status == status {
                 return Ok::<_, anyhow::Error>(entry);
             }

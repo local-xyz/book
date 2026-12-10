@@ -2,36 +2,35 @@
   "id": 1,
   "jsonrpc": "2.0",
   "result": {
-    "backstop": {
-      "enabled": false,
-      "permits": {
-        "consumed": 0,
-        "expired": 0,
-        "issued": 0
+    "0x7a69": {
+      "contracts": {
+        "binaryModule": "0x5555555555555555555555555555555555555555",
+        "collateralOfframp": "0x7777777777777777777777777777777777777777",
+        "collateralOnramp": "0x6666666666666666666666666666666666666666",
+        "collateralToken": "0x2222222222222222222222222222222222222222",
+        "combinatorialModule": "0x9999999999999999999999999999999999999999",
+        "exchange": "0x1111111111111111111111111111111111111111",
+        "negRiskModule": "0x8888888888888888888888888888888888888888",
+        "positionManager": "0x4444444444444444444444444444444444444444",
+        "router": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
-      "policy": null,
-      "pools": 0,
-      "signer": null
-    },
-    "chainId": 31337,
-    "exchange": "0x1111111111111111111111111111111111111111",
-    "operator": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199",
-    "orders": 1,
-    "ready": true,
-    "recovery": {
-      "broadcastFailures": 0,
-      "lastErrorAt": null,
-      "lastPassAt": 1700000001,
-      "lastPassDurationMs": 12,
-      "owner": true
-    },
-    "sequence": 3,
-    "settlements": {
-      "mined": 0,
-      "oldestPendingAge": null,
-      "pending": 0,
-      "retrying": 0
-    },
-    "timestamp": 1700000002
+      "limits": {
+        "maxLiveOrders": 200,
+        "maxPrice": "0xf1b30",
+        "minCollateral": "0xf4240",
+        "minPrice": "0x2710",
+        "minShares": "0xf4240"
+      },
+      "operators": [
+        "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199"
+      ],
+      "pools": [
+        {
+          "address": "0x3000000000000000000000000000000000000003",
+          "conditionId": "0x12121212121212121212121212121212121212121212121212121212121212",
+          "settler": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199"
+        }
+      ]
+    }
   }
 }

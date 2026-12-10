@@ -170,7 +170,7 @@ impl OrderBookStorage {
         unsigned(count, "live order count is negative")
     }
 
-    /// Live order count and highest event sequence in one round trip, for `getCapabilities` reporting.
+    /// Live order count and highest event sequence in one round trip, for `orderbook_health` reporting.
     pub async fn book_counts(&self) -> Result<BookCounts, StorageError> {
         let row = sqlx::query(
             "SELECT (SELECT count(*) FROM orders WHERE chain_id=$1 AND exchange=$2 AND status='live') AS orders, \

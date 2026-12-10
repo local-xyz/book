@@ -1,7 +1,12 @@
 use alloy_primitives::{Address, B256, Bytes, U256};
 use serde::{Deserialize, Serialize};
 
-use super::{ConditionId, Order, OrderEntry, OrderStatus, OrderType, PriceLevels, Side, Trade};
+use std::collections::BTreeMap;
+
+use super::{
+    Authorization, Candle, ConditionId, Interval, Order, OrderEntry, OrderStatus, OrderType,
+    PriceLevels, Routing, Side, Trade, TradeStatus,
+};
 
 /// Largest page accepted by the order book protocol.
 pub const MAX_LIMIT: u64 = 1_000;
@@ -12,6 +17,10 @@ pub const MIN_EXPIRATION_LEAD: u64 = 60;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitOrderParameters {
+    /// The maker's authorization. When present it must verify and be the order's maker;
+    /// it does not change admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<Authorization>,
     /// Required for GTD and forbidden for the other order types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expiration: Option<u64>,
@@ -22,8 +31,12 @@ pub struct SubmitOrderParameters {
     /// Reject a GTC or GTD order if it would cross on arrival.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_only: Option<bool>,
-    /// Offer the part of a `fak` order the book cannot fill to the LMSR backstop pool of its
-    /// condition. Absent means book-only, today's behaviour. Ignored for other order types.
+    /// Book only or book then pool; absent means `book`. See [`Routing::Hybrid`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<Routing>,
+    /// Rust extension: offer the part of a `fak` order the book cannot fill to the LMSR
+    /// backstop pool of its condition as a signed permit the trader executes. Absent means
+    /// book-only. Refused on other order types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backstop: Option<BackstopRequest>,
 }
@@ -131,6 +144,9 @@ pub struct BackstopDepth {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetOrderParameters {
+    /// The maker's authorization; its own entry then includes `order.signature`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<Authorization>,
     /// Hash of the accepted order.
     pub hash: B256,
 }
@@ -165,6 +181,9 @@ pub struct PageParameters {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GetOrdersParameters {
+    /// The maker's authorization; its own entries then include `order.signature`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<Authorization>,
     /// Restrict results to one condition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition_id: Option<ConditionId>,
@@ -195,6 +214,12 @@ pub struct GetTradesParameters {
     /// Restrict results to one order, as maker or taker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<B256>,
+    /// Restrict results to the trade with this `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<B256>,
+    /// Restrict results to trades in this status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TradeStatus>,
     /// Required pagination fields.
     #[serde(flatten)]
     pub page: PageParameters,
@@ -202,6 +227,25 @@ pub struct GetTradesParameters {
 
 /// Response for `orderbook_getTrades`.
 pub type GetTradesResponse = Vec<Trade>;
+
+/// Request parameters for `orderbook_getCandles`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetCandlesParameters {
+    /// Only candles that open before this time; absent for the latest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+    /// Condition whose confirmed trades are aggregated.
+    pub condition_id: ConditionId,
+    /// Candle width.
+    pub interval: Interval,
+    /// Candles to return, from one through [`MAX_LIMIT`].
+    pub limit: u64,
+}
+
+/// Response for `orderbook_getCandles`: the latest `limit` candles, oldest first. An
+/// interval without a confirmed trade has no candle.
+pub type GetCandlesResponse = Vec<Candle>;
 
 /// Request parameters for `orderbook_getBook`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -233,37 +277,162 @@ pub struct GetBookResponse {
     pub backstop: Option<BackstopDepth>,
 }
 
-/// Response for `orderbook_getCapabilities`. Every field is always present so clients need no
-/// optional handling beyond the documented nullable values.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Capabilities {
-    /// LMSR backstop status; `enabled: false` with null addresses when not configured.
-    pub backstop: CapabilitiesBackstop,
-    /// Chain ID, encoded as a JSON number in this protocol.
-    pub chain_id: u64,
-    /// Exchange contract address.
+/// The market stack the operator settles on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Contracts {
+    /// Binary market module (`PositionManager.moduleById(1)`).
+    pub binary_module: Address,
+    /// Collateral offramp.
+    pub collateral_offramp: Address,
+    /// Collateral onramp.
+    pub collateral_onramp: Address,
+    /// Collateral token (`Exchange.COLLATERAL_TOKEN()`).
+    pub collateral_token: Address,
+    /// Combinatorial market module (`PositionManager.moduleById(3)`).
+    pub combinatorial_module: Address,
+    /// Exchange the operator settles on.
     pub exchange: Address,
-    /// Operator account address.
-    pub operator: Address,
-    /// Number of live orders.
-    pub orders: u64,
-    /// Whether the service accepts requests; `false` once shutdown has started.
-    pub ready: bool,
-    /// Settlement recovery worker status.
-    pub recovery: CapabilitiesRecovery,
-    /// Last assigned event sequence, encoded as a JSON number.
-    pub sequence: u64,
-    /// Unresolved settlement counts.
-    pub settlements: CapabilitiesSettlements,
-    /// Server time in Unix seconds.
-    pub timestamp: u64,
+    /// Negative-risk market module (`PositionManager.moduleById(2)`).
+    pub neg_risk_module: Address,
+    /// Position manager (`Exchange.POSITION_MANAGER()`).
+    pub position_manager: Address,
+    /// Market router.
+    pub router: Address,
 }
 
-/// Unresolved settlements reported by `orderbook_getCapabilities`.
+impl Contracts {
+    /// Each field by its wire name.
+    pub const fn named(&self) -> [(&'static str, Address); 9] {
+        [
+            ("binaryModule", self.binary_module),
+            ("collateralOfframp", self.collateral_offramp),
+            ("collateralOnramp", self.collateral_onramp),
+            ("collateralToken", self.collateral_token),
+            ("combinatorialModule", self.combinatorial_module),
+            ("exchange", self.exchange),
+            ("negRiskModule", self.neg_risk_module),
+            ("positionManager", self.position_manager),
+            ("router", self.router),
+        ]
+    }
+}
+
+/// Admission limits: an order outside them is rejected `invalid` without a chain call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    /// Most live orders one maker may hold at once; absent is unbounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_live_orders: Option<u64>,
+    /// Highest price, inclusive, in six-decimal price units.
+    pub max_price: U256,
+    /// Least collateral an order moves (`price × shares`), inclusive, in base units.
+    pub min_collateral: U256,
+    /// Lowest price, inclusive, in six-decimal price units.
+    pub min_price: U256,
+    /// Fewest shares an order moves, inclusive, in share base units.
+    pub min_shares: U256,
+}
+
+/// A pool that backs `hybrid` orders, and the account that fronts its leg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilitiesPool {
+    /// Pool address.
+    pub address: Address,
+    /// Condition the pool quotes.
+    pub condition_id: ConditionId,
+    /// Account that fronts the pool's leg.
+    pub settler: Address,
+}
+
+/// One chain's configuration in `orderbook_getCapabilities`. Static for the process.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    /// The market stack the operator settles on.
+    pub contracts: Contracts,
+    /// Admission limits.
+    pub limits: Limits,
+    /// The settlement accounts, the principal first; a trade's `settler` is one of them.
+    pub operators: Vec<Address>,
+    /// Registered backstop pools; empty when the backstop is disabled.
+    pub pools: Vec<CapabilitiesPool>,
+}
+
+/// Response for `orderbook_getCapabilities`: keyed by `0x`-prefixed hex chain id.
+pub type GetCapabilitiesResponse = BTreeMap<String, Capabilities>;
+
+/// A settlement account and the collateral it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthAccount {
+    /// Account address.
+    pub address: Address,
+    /// Collateral balance in base units.
+    pub float: U256,
+}
+
+/// A backstop pool and its state as read now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthPool {
+    /// Pool address.
+    pub address: Address,
+    /// Condition the pool quotes.
+    pub condition_id: ConditionId,
+    /// Whether the pool's liquidity parameter is nonzero.
+    pub funded: bool,
+    /// Whether the pool is paused.
+    pub paused: bool,
+    /// Account that fronts the pool's leg.
+    pub settler: Address,
+}
+
+/// Response for `orderbook_health`: what changes while the operator runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Health {
+    /// The settlement accounts and their collateral balances, the principal first.
+    pub accounts: Vec<HealthAccount>,
+    /// Sum of the accounts' collateral balances.
+    pub float: U256,
+    /// Whether new orders are refused: `true` once shutdown has started.
+    pub halted: bool,
+    /// The principal settlement account.
+    pub operator: Address,
+    /// Live order count.
+    pub orders: u64,
+    /// Committed trades whose settlement is not yet decided.
+    pub pending: u64,
+    /// Registered backstop pools as read now; empty when the backstop is disabled.
+    pub pools: Vec<HealthPool>,
+    /// Last assigned event sequence.
+    pub sequence: u64,
+    /// Server time in Unix seconds.
+    pub timestamp: u64,
+    /// Rust extension: settlement, recovery, and backstop diagnostics for operators.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<HealthDiagnostics>,
+}
+
+/// Operator diagnostics carried by `orderbook_health` beyond the TS schema.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CapabilitiesSettlements {
+pub struct HealthDiagnostics {
+    /// LMSR backstop status.
+    pub backstop: HealthBackstop,
+    /// Settlement recovery worker status.
+    pub recovery: HealthRecovery,
+    /// Unresolved settlement counts.
+    pub settlements: HealthSettlements,
+}
+
+/// Unresolved settlements by internal status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthSettlements {
     /// Settlements with an unfinalized receipt.
     pub mined: u64,
     /// Seconds since the oldest unmined (`pending` or `retrying`) settlement was committed;
@@ -275,11 +444,11 @@ pub struct CapabilitiesSettlements {
     pub retrying: u64,
 }
 
-/// Settlement recovery worker status reported by `orderbook_getCapabilities`. Counters and times
-/// are process-local and reset on restart.
+/// Settlement recovery worker status. Counters and times are process-local and reset on
+/// restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CapabilitiesRecovery {
+pub struct HealthRecovery {
     /// Whether this process currently holds the recovery lease for its chain and Exchange.
     /// Instances sharing a database elect one owner; the others stand by and report `false`
     /// with no passes.
@@ -295,16 +464,15 @@ pub struct CapabilitiesRecovery {
     pub last_pass_duration_ms: Option<u64>,
 }
 
-/// LMSR backstop status reported by `orderbook_getCapabilities`. Clients decide from `enabled`
-/// whether to send `backstop` with `orderbook_submitOrder`; an older server without the
-/// field ignores the request and returns a book-only fill.
+/// LMSR backstop status. Clients decide from `enabled` whether to send `backstop` with
+/// `orderbook_submitOrder`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CapabilitiesBackstop {
+pub struct HealthBackstop {
     /// Whether a policy, signer, and at least one pool are configured and were verified.
     pub enabled: bool,
     /// Issued permit counts.
-    pub permits: CapabilitiesBackstopPermits,
+    pub permits: HealthBackstopPermits,
     /// `TradingPolicy` address; `null` when disabled.
     pub policy: Option<Address>,
     /// Registered pools.
@@ -314,10 +482,10 @@ pub struct CapabilitiesBackstop {
     pub signer: Option<Address>,
 }
 
-/// Backstop permit counts reported by `orderbook_getCapabilities`.
+/// Backstop permit counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CapabilitiesBackstopPermits {
+pub struct HealthBackstopPermits {
     /// Permits whose trader nonce was observed consumed on chain.
     pub consumed: u64,
     /// Permits whose deadline passed, or whose generation or epoch moved, without execution.

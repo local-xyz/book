@@ -18,7 +18,7 @@ use crate::{
     exchange::{ExchangeError, RevertClass, ValidatedOrder},
     storage::{AssetReservation, OrderRecord, OrderReservation, StorageError, StoredOrder},
     types::rpc::{
-        BackstopRequest, MIN_EXPIRATION_LEAD, OrderStatus, OrderType, Rejection,
+        BackstopRequest, MIN_EXPIRATION_LEAD, OrderStatus, OrderType, Rejection, Routing,
         SubmitOrderParameters,
     },
 };
@@ -36,6 +36,8 @@ const OVERCOMMITTED: &str = "maker balance is committed to resting orders or unr
 const RESERVED: &str = "maker balance is reserved by unresolved trades";
 /// Public message for a backstop request on an order type other than `fak`.
 const BACKSTOP_FAK_ONLY: &str = "backstop routing is only available for fak orders";
+/// Public message for a post-only order routed to the pool as well as the book.
+const HYBRID_POST_ONLY: &str = "a hybrid order cannot be post-only";
 
 /// Execution and lifetime policy, carrying only the options its order type can take.
 ///
@@ -69,14 +71,19 @@ impl Execution {
     /// expiration at least [`MIN_EXPIRATION_LEAD`] seconds ahead, no other type takes one,
     /// an immediate order cannot be post-only, and only a `fak` order may ask for the
     /// backstop (so a client asking for one on another type is told, rather than silently
-    /// filled book-only). An absent `postOnly` means `false`; this is the only place that
-    /// reads the option.
+    /// filled book-only), and a `hybrid` order cannot be post-only. An absent `postOnly`
+    /// means `false`; this is the only place that reads the option. `routing` is otherwise
+    /// book-only: see [`Routing::Hybrid`].
     pub(super) fn parse(params: &SubmitOrderParameters, now: u64) -> Result<Self, BookError> {
-        let SubmitOrderParameters { order_type, expiration, post_only, backstop, .. } = *params;
+        let SubmitOrderParameters { order_type, expiration, post_only, routing, backstop, .. } =
+            *params;
         if backstop.is_some() && order_type != OrderType::Fak {
             return Err(BookError::invalid(BACKSTOP_FAK_ONLY));
         }
         let post_only = post_only.unwrap_or(false);
+        if post_only && routing == Some(Routing::Hybrid) {
+            return Err(BookError::invalid(HYBRID_POST_ONLY));
+        }
         match order_type {
             OrderType::Gtd => match expiration {
                 None => Err(BookError::invalid("a gtd order needs an expiration")),
@@ -732,7 +739,15 @@ mod tests {
         backstop: Option<BackstopRequest>,
     ) -> SubmitOrderParameters {
         let order = signed(&order(1, 0xA1, Side::Buy, 10, 600_000));
-        SubmitOrderParameters { expiration, order, order_type, post_only, backstop }
+        SubmitOrderParameters {
+            authorization: None,
+            expiration,
+            order,
+            order_type,
+            post_only,
+            routing: None,
+            backstop,
+        }
     }
 
     /// Parse a policy that is expected to be valid.
@@ -922,6 +937,32 @@ mod tests {
             rejection(Execution::parse(&post_only, NOW)),
             (Rejection::Invalid, "a fok or fak order cannot be post-only".to_owned())
         );
+    }
+
+    #[test]
+    fn hybrid_routing_is_book_only_and_never_post_only() {
+        let routed = |order_type, expiration, post_only, routing| SubmitOrderParameters {
+            routing,
+            ..params(order_type, expiration, post_only, None)
+        };
+        for routing in [None, Some(Routing::Book), Some(Routing::Hybrid)] {
+            let fak = routed(OrderType::Fak, None, None, routing);
+            assert_eq!(Execution::parse(&fak, NOW).unwrap(), FAK, "{routing:?}");
+            let gtc = routed(OrderType::Gtc, None, None, routing);
+            assert_eq!(Execution::parse(&gtc, NOW).unwrap(), GTC, "{routing:?}");
+        }
+        let book = routed(OrderType::Gtc, None, Some(true), Some(Routing::Book));
+        assert_eq!(Execution::parse(&book, NOW).unwrap(), Execution::Gtc { post_only: true });
+        for (order_type, expiration) in
+            [(OrderType::Gtc, None), (OrderType::Gtd, Some(NOW + 3_600))]
+        {
+            let hybrid = routed(order_type, expiration, Some(true), Some(Routing::Hybrid));
+            assert_eq!(
+                rejection(Execution::parse(&hybrid, NOW)),
+                (Rejection::Invalid, HYBRID_POST_ONLY.to_owned()),
+                "{order_type:?}"
+            );
+        }
     }
 
     #[test]

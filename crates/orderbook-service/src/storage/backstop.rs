@@ -128,7 +128,7 @@ pub struct PermitRecord {
     pub resolved_at: Option<u64>,
 }
 
-/// Permit counts by status for `getCapabilities` reporting.
+/// Permit counts by status for `orderbook_health` reporting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermitCounts {
     /// Permits the trader may still execute.
@@ -208,7 +208,7 @@ impl OrderBookStorage {
         Ok(updated.rows_affected() == 1)
     }
 
-    /// Permit counts by status on this chain, for `getCapabilities` reporting.
+    /// Permit counts by status on this chain, for `orderbook_health` reporting.
     pub async fn permit_counts(&self) -> Result<PermitCounts, StorageError> {
         let row = sqlx::query(
             "SELECT count(*) FILTER (WHERE status='issued') AS issued, \

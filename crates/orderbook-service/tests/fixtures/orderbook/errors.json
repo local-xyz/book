@@ -28,6 +28,13 @@
     "message": "invalid."
   },
   {
+    "code": -32005,
+    "data": {
+      "rejection": "limited"
+    },
+    "message": "limited."
+  },
+  {
     "code": -32002,
     "data": {
       "rejection": "matched"
@@ -61,5 +68,12 @@
       "rejection": "unmatched"
     },
     "message": "unmatched."
+  },
+  {
+    "code": -32003,
+    "data": {
+      "rejection": "unprepared"
+    },
+    "message": "unprepared."
   }
 ]

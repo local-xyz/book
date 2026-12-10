@@ -183,6 +183,10 @@ impl Registry {
     pub(super) fn len(&self) -> usize {
         self.by_condition.len()
     }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &PoolInfo> {
+        self.by_condition.values()
+    }
 }
 
 #[cfg(test)]

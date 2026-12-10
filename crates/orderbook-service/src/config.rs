@@ -26,7 +26,8 @@ pub struct Config {
     /// Maximum simultaneous matching jobs.
     pub max_concurrent_quotes: u32,
     /// Maximum simultaneous book reads (`getOrder`, `getOrders`, `getTrades`, `getBook`,
-    /// `getCapabilities`). Reads own their own permits so queued submissions cannot starve them.
+    /// `getCandles`, `health`). Reads own their own permits so queued submissions cannot
+    /// starve them.
     pub max_concurrent_reads: u32,
     /// Maximum HTTP request body size in bytes.
     pub max_request_bytes: u32,
@@ -109,6 +110,12 @@ impl Config {
             || admission.database_url.is_empty()
         {
             return Err("admission needs a database URL and nonzero Exchange address");
+        }
+        if admission.contracts.named().iter().any(|(_, address)| address.is_zero()) {
+            return Err("every contracts address must be nonzero");
+        }
+        if admission.contracts.exchange != admission.exchange {
+            return Err("contracts.exchange must equal the configured Exchange");
         }
         if !matches!(admission.rpc_url.scheme(), "http" | "https") {
             return Err("chain RPC URL must use HTTP or HTTPS");
@@ -239,6 +246,43 @@ mod tests {
         longest.lifetime = BackstopConfig::MAX_LIFETIME;
         assert!(longest.validate().is_ok());
     }
+
+    #[test]
+    fn contracts_must_be_nonzero_and_name_the_configured_exchange() {
+        let exchange = Address::repeat_byte(0xee);
+        let contracts = crate::types::rpc::Contracts {
+            binary_module: Address::repeat_byte(1),
+            collateral_offramp: Address::repeat_byte(2),
+            collateral_onramp: Address::repeat_byte(3),
+            collateral_token: Address::repeat_byte(4),
+            combinatorial_module: Address::repeat_byte(5),
+            exchange,
+            neg_risk_module: Address::repeat_byte(6),
+            position_manager: Address::repeat_byte(7),
+            router: Address::repeat_byte(8),
+        };
+        let config = |contracts| {
+            Config::new(AdmissionConfig {
+                settlement: SettlementConfig::new("/dev/null".into()),
+                database_url: "postgres://localhost/book".into(),
+                rpc_url: "http://127.0.0.1:8545".parse().unwrap(),
+                chain_id: 31337,
+                exchange,
+                contracts,
+                max_concurrent_requests: 4,
+                request_timeout: Duration::from_secs(15),
+                pool_size: None,
+            })
+        };
+        assert_eq!(config(contracts).validate(), Ok(()));
+        let other = crate::types::rpc::Contracts { exchange: Address::repeat_byte(9), ..contracts };
+        assert_eq!(
+            config(other).validate(),
+            Err("contracts.exchange must equal the configured Exchange")
+        );
+        let zero = crate::types::rpc::Contracts { router: Address::ZERO, ..contracts };
+        assert_eq!(config(zero).validate(), Err("every contracts address must be nonzero"));
+    }
 }
 
 /// Persistent signed-order admission and settlement configuration.
@@ -254,6 +298,10 @@ pub struct AdmissionConfig {
     pub chain_id: u64,
     /// Exchange proxy address.
     pub exchange: alloy_primitives::Address,
+    /// The market stack reported by `orderbook_getCapabilities`. `exchange` must equal
+    /// [`Self::exchange`]; the collateral token, position manager, and module addresses are
+    /// verified against the Exchange at startup.
+    pub contracts: crate::types::rpc::Contracts,
     /// Maximum simultaneous admission or cancellation requests. Reads are bounded
     /// separately by [`Config::max_concurrent_reads`].
     pub max_concurrent_requests: u32,

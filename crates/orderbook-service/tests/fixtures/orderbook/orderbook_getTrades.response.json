@@ -3,25 +3,51 @@
   "jsonrpc": "2.0",
   "result": [
     {
+      "backstop": {
+        "collateral": "0x4c4b40",
+        "pool": "0x3000000000000000000000000000000000000003",
+        "shares": "0x989680"
+      },
       "conditionId": "0x12121212121212121212121212121212121212121212121212121212121212",
-      "confirmedAt": 1700000600,
+      "id": "0x4444444444444444444444444444444444444444444444444444444444444444",
       "makers": [
         {
           "address": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "amount": "0x5b8d80",
+          "amount": "0x989680",
           "hash": "0xabababababababababababababababababababababababababababababababab",
           "kind": "complementary"
         }
       ],
       "sequence": 3,
+      "settler": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199",
       "status": "confirmed",
       "taker": {
         "address": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "amount": "0x2dc6c0",
+        "amount": "0x4c4b40",
         "hash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
       },
       "timestamp": 1700000002,
       "transactionHash": "0x3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "conditionId": "0x12121212121212121212121212121212121212121212121212121212121212",
+      "id": "0x5555555555555555555555555555555555555555555555555555555555555555",
+      "makers": [
+        {
+          "address": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "amount": "0x1e8480",
+          "hash": "0xabababababababababababababababababababababababababababababababab",
+          "kind": "complementary"
+        }
+      ],
+      "sequence": 5,
+      "settler": "0x8626f6940e2eb28930efb4cef49b2d1f2c9c1199",
+      "status": "pending",
+      "taker": {
+        "address": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "amount": "0xf4240",
+        "hash": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+      }
     }
   ]
 }

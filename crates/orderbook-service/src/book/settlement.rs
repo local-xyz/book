@@ -29,7 +29,7 @@ use crate::{
         Envelope, NewEnvelope, PermitRecord, PermitStatus, RecoveryLease, SettlementConflict,
         SettlementRecord, SettlementStatus, StorageError, StoredOrder,
     },
-    types::rpc::{CapabilitiesRecovery, OrderStatus},
+    types::rpc::{HealthRecovery, OrderStatus},
 };
 
 /// Issued backstop permits examined per recovery pass, oldest first.
@@ -38,7 +38,7 @@ const PERMIT_BATCH: usize = 256;
 /// endpoint that hangs on one lookup then costs one settlement, not every later nonce.
 const SETTLEMENT_DEADLINE_DIVISOR: u32 = 4;
 
-/// Process-local recovery worker statistics for `orderbook_getCapabilities`. Zero means "never".
+/// Process-local recovery worker statistics for `orderbook_health` diagnostics. Zero means "never".
 #[derive(Debug, Default)]
 pub(super) struct RecoveryStats {
     /// Whether this process holds the recovery lease.
@@ -54,9 +54,9 @@ pub(super) struct RecoveryStats {
 }
 
 impl RecoveryStats {
-    pub(super) fn snapshot(&self) -> CapabilitiesRecovery {
+    pub(super) fn snapshot(&self) -> HealthRecovery {
         let last_pass_at = self.last_pass_at.load(Ordering::Relaxed);
-        CapabilitiesRecovery {
+        HealthRecovery {
             owner: self.owner.load(Ordering::Relaxed),
             broadcast_failures: self.broadcast_failures.load(Ordering::Relaxed),
             last_error_at: nonzero(self.last_error_at.load(Ordering::Relaxed)),
@@ -777,14 +777,14 @@ mod tests {
     #[test]
     fn recovery_stats_report_none_before_the_first_pass() {
         let stats = RecoveryStats::default();
-        assert_eq!(stats.snapshot(), CapabilitiesRecovery::default());
+        assert_eq!(stats.snapshot(), HealthRecovery::default());
         stats.note_owner(true);
         stats.note_broadcast_failure();
         stats.note_pass(1_700_000_000, Duration::from_millis(42));
         stats.note_error(1_700_000_001);
         assert_eq!(
             stats.snapshot(),
-            CapabilitiesRecovery {
+            HealthRecovery {
                 owner: true,
                 broadcast_failures: 1,
                 last_error_at: Some(1_700_000_001),

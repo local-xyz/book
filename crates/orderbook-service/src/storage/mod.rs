@@ -237,6 +237,8 @@ pub struct TradeFilter {
     pub condition: Option<ConditionId>,
     /// Only settlements that include this order hash.
     pub hash: Option<B256>,
+    /// Only settlements in one of these states.
+    pub statuses: Option<&'static [SettlementStatus]>,
 }
 
 /// Cursor pagination over the shared event sequence.

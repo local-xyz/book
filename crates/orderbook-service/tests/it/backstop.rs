@@ -18,14 +18,16 @@ use book_service::{
     rpc::OrderBookApiClient,
     storage::{OrderBookStorage, PermitStatus},
     types::rpc::{
-        BackstopQuote, CapabilitiesBackstopPermits, GetBookParameters, OrderStatus, OrderType,
-        Rejection, SubmitOrderResponse,
+        BackstopQuote, CapabilitiesPool, GetBookParameters, HealthBackstopPermits, HealthPool,
+        OrderStatus, OrderType, Rejection, SubmitOrderResponse,
     },
 };
 use book_types::{SHARE, Side};
 use jsonrpsee::{http_client::HttpClient, types::error::INVALID_PARAMS_CODE};
 
-use crate::exchange::{CHAIN_ID, Harness, WAIT, gtc, rejection, submit, submit_backstop};
+use crate::exchange::{
+    CHAIN_ID, Harness, WAIT, diagnostics, gtc, rejection, submit, submit_backstop,
+};
 
 sol! {
     #[sol(rpc)]
@@ -78,10 +80,10 @@ async fn fak_buy(
 }
 
 /// Poll `getCapabilities` until the permit counts equal `expected`.
-async fn await_permits(client: &HttpClient, expected: CapabilitiesBackstopPermits) -> Result<()> {
+async fn await_permits(client: &HttpClient, expected: HealthBackstopPermits) -> Result<()> {
     tokio::time::timeout(WAIT, async {
         loop {
-            if client.get_capabilities().await?.backstop.permits == expected {
+            if diagnostics(client).await?.backstop.permits == expected {
                 return Ok::<_, anyhow::Error>(());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -228,8 +230,7 @@ async fn executes(h: &Harness) -> Result<()> {
     let permit = buy.backstop.clone().context("buy residual was not permitted")?;
     check_permit(h, &permit, bob, Side::Buy, U256::from(6_000_000), 600_000).await?;
     assert_eq!(permit.nonce, U256::ZERO);
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 0, expired: 0, issued: 1 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 0, expired: 0, issued: 1 }).await?;
     let recorded = storage.permits_for_order(buy.entry.hash).await?;
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].status, PermitStatus::Issued);
@@ -245,12 +246,11 @@ async fn executes(h: &Harness) -> Result<()> {
     // Not finalized yet: still issued.
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(
-        client.get_capabilities().await?.backstop.permits,
-        CapabilitiesBackstopPermits { consumed: 0, expired: 0, issued: 1 }
+        diagnostics(&client).await?.backstop.permits,
+        HealthBackstopPermits { consumed: 0, expired: 0, issued: 1 }
     );
     h.finalize_transaction(executed).await?;
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 1, expired: 0, issued: 0 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 1, expired: 0, issued: 0 }).await?;
     let recorded = storage.permits_for_order(buy.entry.hash).await?;
     assert_eq!(recorded[0].status, PermitStatus::Consumed);
     assert!(recorded[0].resolved_at.is_some());
@@ -274,8 +274,7 @@ async fn executes(h: &Harness) -> Result<()> {
     assert!(received >= permit.minimum_output, "{received} < {}", permit.minimum_output);
     assert!(received >= U256::from(4_000_000));
     h.finalize_transaction(executed).await?;
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 2, expired: 0, issued: 0 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 2, expired: 0, issued: 0 }).await?;
     Ok(())
 }
 
@@ -294,13 +293,36 @@ async fn backstop_reports_declines_and_stops() -> Result<()> {
 async fn declines(h: &Harness) -> Result<()> {
     let (_service, client) = h.start().await?;
 
-    // (h) Capabilities names the signer and policy and counts the one pool.
-    let capabilities = client.get_capabilities().await?;
-    assert!(capabilities.backstop.enabled);
-    assert_eq!(capabilities.backstop.signer, Some(h.fixture.backstop_signer));
-    assert_eq!(capabilities.backstop.policy, Some(h.fixture.backstop_policy));
-    assert_eq!(capabilities.backstop.pools, 1);
-    assert_eq!(capabilities.backstop.permits, CapabilitiesBackstopPermits::default());
+    // (h) Capabilities lists the one pool and the operator fronting it; health reads the
+    // fixture's funded, unpaused pool on chain, and the diagnostics name the signer and
+    // policy.
+    let operator = h.signer.address();
+    let capabilities = client.get_capabilities(None).await?;
+    assert_eq!(
+        capabilities[&format!("{CHAIN_ID:#x}")].pools,
+        [CapabilitiesPool {
+            address: h.fixture.backstop_pool,
+            condition_id: h.condition,
+            settler: operator,
+        }]
+    );
+    let health = client.health().await?;
+    assert_eq!(
+        health.pools,
+        [HealthPool {
+            address: h.fixture.backstop_pool,
+            condition_id: h.condition,
+            funded: true,
+            paused: false,
+            settler: operator,
+        }]
+    );
+    let backstop = health.diagnostics.context("health carries diagnostics")?.backstop;
+    assert!(backstop.enabled);
+    assert_eq!(backstop.signer, Some(h.fixture.backstop_signer));
+    assert_eq!(backstop.policy, Some(h.fixture.backstop_policy));
+    assert_eq!(backstop.pools, 1);
+    assert_eq!(backstop.permits, HealthBackstopPermits::default());
 
     // (g) The book carries the pool's one-share marginals; a condition without a pool does
     // not.
@@ -332,7 +354,7 @@ async fn declines(h: &Harness) -> Result<()> {
         .await
         .unwrap_err();
     assert_eq!(rejection(&error), (INVALID_PARAMS_CODE, Some(Rejection::Invalid)));
-    assert_eq!(client.get_capabilities().await?.orders, 0);
+    assert_eq!(client.health().await?.orders, 0);
 
     // (c) A limit below the pool's price: the book leg fills and the remainder is cancelled
     // as without a backstop; no permit.
@@ -343,10 +365,7 @@ async fn declines(h: &Harness) -> Result<()> {
     assert_eq!(declined.entry.remaining, U256::from(3_000_000));
     assert_eq!(declined.trades.len(), 1);
     assert_eq!(declined.trades[0].makers[0].party.hash, cheap_ask);
-    assert_eq!(
-        client.get_capabilities().await?.backstop.permits,
-        CapabilitiesBackstopPermits::default()
-    );
+    assert_eq!(diagnostics(&client).await?.backstop.permits, HealthBackstopPermits::default());
 
     // A permit at a fair limit, then the guardian stops the pool on the policy: the
     // generation moves, and once that is finalized the unexecuted permit is expired.
@@ -354,8 +373,7 @@ async fn declines(h: &Harness) -> Result<()> {
     let permitted = fak_buy(h, &client, 600_000, 50).await?;
     let permit = permitted.backstop.context("fair residual was not permitted")?;
     assert_eq!(permit.generation, U256::from(1));
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 0, expired: 0, issued: 1 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 0, expired: 0, issued: 1 }).await?;
     let guardian = h.fixture.backstop_guardian;
     h.impersonate(guardian).await?;
     let stopped = h
@@ -372,8 +390,7 @@ async fn declines(h: &Harness) -> Result<()> {
         U256::from(2)
     );
     h.provider.anvil_mine(Some(FINALITY), None).await?;
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 0, expired: 1, issued: 0 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 0, expired: 1, issued: 0 }).await?;
 
     // (d) With the pool stopped, `checkMarket` reverts: the book leg still fills, no permit.
     let ask = thin_ask(h, &client, 600_000).await?;
@@ -382,8 +399,8 @@ async fn declines(h: &Harness) -> Result<()> {
     assert_eq!(book_only.entry.status, OrderStatus::Cancelled);
     assert_eq!(book_only.trades[0].makers[0].party.hash, ask);
     assert_eq!(
-        client.get_capabilities().await?.backstop.permits,
-        CapabilitiesBackstopPermits { consumed: 0, expired: 1, issued: 0 }
+        diagnostics(&client).await?.backstop.permits,
+        HealthBackstopPermits { consumed: 0, expired: 1, issued: 0 }
     );
     // Book-only requests are unaffected by the stop.
     let plain =
@@ -412,8 +429,7 @@ async fn outstanding(h: &Harness) -> Result<()> {
     let first = fak_buy(h, &client, 600_000, 50).await?;
     let permit = first.backstop.context("first residual was not permitted")?;
     assert_eq!(permit.nonce, U256::ZERO);
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 0, expired: 0, issued: 1 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 0, expired: 0, issued: 1 }).await?;
 
     // Second request from the same trader while the first permit is outstanding: book leg
     // only, never an error.
@@ -423,8 +439,8 @@ async fn outstanding(h: &Harness) -> Result<()> {
     assert_eq!(second.entry.status, OrderStatus::Cancelled);
     assert_eq!(second.trades[0].makers[0].party.hash, ask);
     assert_eq!(
-        client.get_capabilities().await?.backstop.permits,
-        CapabilitiesBackstopPermits { consumed: 0, expired: 0, issued: 1 }
+        diagnostics(&client).await?.backstop.permits,
+        HealthBackstopPermits { consumed: 0, expired: 0, issued: 1 }
     );
     // Another trader is not blocked by bob's permit.
     let bob_ask = gtc(&client, h.sell(&h.bob, h.yes, 10, 600_000)?).await?;
@@ -434,15 +450,13 @@ async fn outstanding(h: &Harness) -> Result<()> {
         submit_backstop(&client, h.buy(&h.carla, h.yes, 20, 600_000)?, OrderType::Fak, 50).await?;
     let other_permit = other.backstop.context("carla's residual was not permitted")?;
     assert_eq!(other_permit.nonce, U256::ZERO);
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 0, expired: 0, issued: 2 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 0, expired: 0, issued: 2 }).await?;
 
     // The deadline passes in a finalized block: both unexecuted permits expire.
     let deadline = permit.deadline.max(other_permit.deadline);
     h.provider.anvil_set_next_block_timestamp(deadline + 1).await?;
     h.provider.anvil_mine(Some(FINALITY), None).await?;
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 0, expired: 2, issued: 0 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 0, expired: 2, issued: 0 }).await?;
     assert_eq!(h.backstop_pool().nonces(bob).call().await?, U256::ZERO);
 
     // A third request is permitted again, under the same (never consumed) nonce: the new
@@ -452,7 +466,6 @@ async fn outstanding(h: &Harness) -> Result<()> {
     let renewed = third.backstop.context("third residual was not permitted")?;
     assert_eq!(renewed.nonce, U256::ZERO);
     assert!(renewed.issued_at > deadline);
-    await_permits(&client, CapabilitiesBackstopPermits { consumed: 0, expired: 1, issued: 1 })
-        .await?;
+    await_permits(&client, HealthBackstopPermits { consumed: 0, expired: 1, issued: 1 }).await?;
     Ok(())
 }

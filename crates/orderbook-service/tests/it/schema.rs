@@ -5,15 +5,33 @@ use jsonrpsee::{core::RpcResult, server::ServerBuilder};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-/// Behavioural variants with their own fixture files, as `orderbook_<method>.<variant>.*`.
-/// A variant falls back to the base file for any method or direction it does not override,
+/// Every method of the protocol, by its unprefixed name.
+const METHODS: [&str; 11] = [
+    "submitOrder",
+    "getOrder",
+    "getOrders",
+    "getTrades",
+    "getBook",
+    "getCandles",
+    "cancelOrders",
+    "cancelMarket",
+    "cancelAll",
+    "getCapabilities",
+    "health",
+];
+
+/// Rust extensions with their own fixture files, as `orderbook_<method>.<variant>.*`. A
+/// variant falls back to the base file for any method or direction it does not override,
 /// so `getBook.backstop` reuses the base request.
-const VARIANTS: [(&str, &[&str]); 1] = [("backstop", &["submitOrder", "getBook"])];
+const VARIANTS: [(&str, &[&str]); 2] =
+    [("backstop", &["submitOrder", "getBook"]), ("diagnostics", &["health"])];
+
+fn fixtures() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/orderbook")
+}
 
 fn fixture_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/orderbook")
-        .join(format!("orderbook_{name}.json"))
+    fixtures().join(format!("orderbook_{name}.json"))
 }
 
 fn fixture(method: &str, direction: &str) -> Value {
@@ -45,10 +63,12 @@ impl FixtureApi {
             "{method} {:?}",
             self.variant
         );
-        Ok(serde_json::from_value(
-            variant_fixture(method, self.variant, "response")["result"].clone(),
-        )
-        .unwrap())
+        Ok(self.response(method))
+    }
+
+    fn response<R: DeserializeOwned>(&self, method: &str) -> R {
+        serde_json::from_value(variant_fixture(method, self.variant, "response")["result"].clone())
+            .unwrap()
     }
 }
 
@@ -72,6 +92,9 @@ impl OrderBookApiServer for FixtureApi {
     async fn get_book(&self, parameters: GetBookParameters) -> RpcResult<GetBookResponse> {
         self.reply("getBook", parameters)
     }
+    async fn get_candles(&self, parameters: GetCandlesParameters) -> RpcResult<GetCandlesResponse> {
+        self.reply("getCandles", parameters)
+    }
     async fn cancel_orders(
         &self,
         parameters: CancelOrdersParameters,
@@ -87,9 +110,15 @@ impl OrderBookApiServer for FixtureApi {
     async fn cancel_all(&self, parameters: CancelAllParameters) -> RpcResult<CancelAllResponse> {
         self.reply("cancelAll", parameters)
     }
-    async fn get_capabilities(&self) -> RpcResult<Capabilities> {
-        Ok(serde_json::from_value(fixture("getCapabilities", "response")["result"].clone())
-            .unwrap())
+    async fn get_capabilities(
+        &self,
+        chain_ids: Option<Vec<u64>>,
+    ) -> RpcResult<GetCapabilitiesResponse> {
+        self.reply("getCapabilities", chain_ids)
+    }
+    async fn health(&self) -> RpcResult<Health> {
+        assert!(variant_fixture("health", self.variant, "request").get("params").is_none());
+        Ok(self.response("health"))
     }
 }
 
@@ -125,6 +154,11 @@ async fn client_round_trip(variant: Option<&'static str>) {
         variant_fixture("submitOrder", variant, "response")["result"],
         "{variant:?}"
     );
+    use book_service::rpc::OrderBookApiClient;
+    let capabilities = client.get_capabilities(Some(vec![31337])).await.unwrap();
+    assert_eq!(json!(capabilities), fixture("getCapabilities", "response")["result"]);
+    let health = client.health().await.unwrap();
+    assert_eq!(json!(health), variant_fixture("health", variant, "response")["result"]);
     server.stop().unwrap();
     server.stopped().await;
 }
@@ -132,31 +166,46 @@ async fn client_round_trip(variant: Option<&'static str>) {
 #[tokio::test]
 async fn typescript_fixtures_match_rust_rpc_dispatch_and_wire_types() {
     // Exercise jsonrpsee's generated method names, parameter parsing, and response serialization.
-    dispatch(
-        None,
-        &[
-            "submitOrder",
-            "getOrder",
-            "getOrders",
-            "getTrades",
-            "getBook",
-            "cancelOrders",
-            "cancelMarket",
-            "cancelAll",
-            "getCapabilities",
-        ],
-    )
-    .await;
+    dispatch(None, &METHODS).await;
 
     // The generated client must send the same positional parameters as the TS client.
     client_round_trip(None).await;
 }
 
-/// The backstop fixtures carry the optional `backstop` request and response fields; every
-/// field of the permit and of the pool depth round-trips through the Rust types, and the
-/// base fixtures stay free of them.
+/// Every base request fixture copied from the TypeScript package is a method dispatched
+/// above, so a method added upstream fails here until Rust serves it.
+#[test]
+fn every_fixture_is_dispatched() {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(fixtures()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let Some(stem) = name.strip_prefix("orderbook_").and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let parts: Vec<_> = stem.split('.').collect();
+        match parts.as_slice() {
+            [method, "request" | "response"] => found.push((*method).to_owned()),
+            [method, variant, "request" | "response"] => assert!(
+                VARIANTS.iter().any(|(name, methods)| name == variant && methods.contains(method)),
+                "{name} is not a registered variant"
+            ),
+            _ => panic!("unexpected fixture {name}"),
+        }
+    }
+    found.sort();
+    found.dedup();
+    let mut served: Vec<_> = METHODS.into_iter().map(str::to_owned).collect();
+    served.sort();
+    assert_eq!(found, served);
+}
+
+/// The Rust-only variants: the optional `backstop` request and response fields, whose every
+/// permit and pool depth field round-trips through the Rust types, and the `diagnostics`
+/// extension of `health`. The base fixtures stay free of them, and the TS decoder strips
+/// what its schema does not name.
 #[tokio::test]
-async fn backstop_fixtures_match_rust_rpc_dispatch_and_wire_types() {
+async fn rust_extension_fixtures_match_rust_rpc_dispatch_and_wire_types() {
     for (variant, methods) in VARIANTS {
         dispatch(Some(variant), methods).await;
     }
@@ -183,34 +232,54 @@ async fn backstop_fixtures_match_rust_rpc_dispatch_and_wire_types() {
         assert!(fixture(method, "response")["result"].get("backstop").is_none(), "{method}");
     }
     assert!(fixture("submitOrder", "request")["params"][0].get("backstop").is_none());
-    let capabilities: Capabilities =
-        serde_json::from_value(fixture("getCapabilities", "response")["result"].clone()).unwrap();
-    assert_eq!(capabilities.backstop, CapabilitiesBackstop::default());
+
+    let mut health = variant_fixture("health", Some("diagnostics"), "response");
+    let diagnostics: HealthDiagnostics =
+        serde_json::from_value(health["result"]["diagnostics"].take()).unwrap();
+    assert!(diagnostics.backstop.enabled);
+    health["result"].as_object_mut().unwrap().remove("diagnostics");
+    assert_eq!(health, fixture("health", "response"), "diagnostics is the only extension");
+}
+
+/// The trade union: each fixture trade decodes into exactly the variant its `status` names,
+/// and the fields the TS schema makes optional stay absent when the fixture omits them.
+#[test]
+fn trade_fixtures_decode_into_the_status_union() {
+    let trades: Vec<Trade> =
+        serde_json::from_value(fixture("getTrades", "response")["result"].clone()).unwrap();
+    assert_eq!(
+        trades.iter().map(Trade::status).collect::<Vec<_>>(),
+        [TradeStatus::Confirmed, TradeStatus::Pending]
+    );
+    assert!(matches!(
+        trades[0].settlement,
+        TradeSettlement::Confirmed {
+            bundle_id: None,
+            timestamp: 1_700_000_002,
+            transaction_hash: Some(_)
+        }
+    ));
+    assert!(trades[0].backstop.is_some());
+    let pending = fixture("getTrades", "response")["result"][1].clone();
+    let mut submitted = pending.clone();
+    submitted["status"] = json!("submitted");
+    assert!(
+        serde_json::from_value::<Trade>(submitted.clone()).is_err(),
+        "submitted requires bundleId"
+    );
+    submitted["bundleId"] = json!("0x01");
+    let submitted: Trade = serde_json::from_value(submitted).unwrap();
+    assert_eq!(submitted.settlement, TradeSettlement::Submitted { bundle_id: "0x01".into() });
 }
 
 #[test]
 fn typescript_rejection_codes_and_data_match_rust() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/orderbook/errors.json");
-    let errors: Vec<Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let errors: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(fixtures().join("errors.json")).unwrap()).unwrap();
     for expected in errors {
         let data: RejectionData = serde_json::from_value(expected["data"].clone()).unwrap();
         let response = data.rejection.into_rpc_error(expected["message"].as_str().unwrap());
         assert_eq!(json!(response), expected);
     }
     assert_eq!(NOT_FOUND_CODE, -32001);
-}
-
-/// `unprepared` is ahead of the copied TypeScript fixtures (see
-/// `tests/fixtures/orderbook/README.md`); it shares the `-32003` admission code and the lowercase
-/// wire string of its siblings.
-#[test]
-fn unprepared_rejection_is_an_admission_code() {
-    let response = Rejection::Unprepared.into_rpc_error("condition is not prepared");
-    assert_eq!(response.code(), -32003);
-    assert_eq!(response.data().map(|data| data.get()), Some(r#"{"rejection":"unprepared"}"#));
-    assert_eq!(
-        serde_json::from_str::<RejectionData>(r#"{"rejection":"unprepared"}"#).unwrap().rejection,
-        Rejection::Unprepared
-    );
 }

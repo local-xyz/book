@@ -22,6 +22,7 @@ use alloy::{
 use anyhow::{Context, Result, ensure};
 use book_service::{
     rpc::OrderBookApiClient,
+    storage::SettlementStatus,
     types::rpc::{
         CAPACITY_CODE, CancelAll, CancelAllParameters, CancelOrders, CancelOrdersParameters,
         GetBookParameters, GetOrderParameters, GetOrdersParameters, GetTradesParameters,
@@ -34,8 +35,7 @@ use futures::{StreamExt, future::join_all, stream};
 use jsonrpsee::http_client::HttpClient;
 
 use crate::exchange::{
-    CHAIN_ID, Chain, Harness, WAIT, all_trades, await_order_status, await_trade, gtc, rejection,
-    submit,
+    CHAIN_ID, Chain, Harness, Settled, WAIT, all_trades, await_order_status, gtc, rejection, submit,
 };
 
 /// Rejection code shared by `unfillable`, `unfunded`, and `unmatched`.
@@ -109,12 +109,13 @@ fn everything() -> PageParameters {
 }
 
 async fn get_order(client: &HttpClient, hash: B256) -> Result<OrderEntry> {
-    Ok(client.get_order(GetOrderParameters { hash }).await?)
+    Ok(client.get_order(GetOrderParameters { authorization: None, hash }).await?)
 }
 
 /// A refused immediate order was never accepted, so it has no entry.
 async fn assert_not_found(client: &HttpClient, hash: B256) {
-    let error = client.get_order(GetOrderParameters { hash }).await.unwrap_err();
+    let error =
+        client.get_order(GetOrderParameters { authorization: None, hash }).await.unwrap_err();
     assert_eq!(rejection(&error), (NOT_FOUND_CODE, None));
 }
 
@@ -125,6 +126,8 @@ async fn trades_for(client: &HttpClient, hash: B256) -> Result<Vec<Trade>> {
             account: None,
             condition_id: None,
             hash: Some(hash),
+            id: None,
+            status: None,
             page: everything(),
         })
         .await?)
@@ -213,7 +216,7 @@ async fn concurrent_takers(h: &Harness) -> Result<()> {
                 assert_eq!(response.entry.status, OrderStatus::Matched);
                 assert_eq!(response.entry.remaining, U256::ZERO);
                 assert_eq!(response.trades.len(), 1);
-                assert_eq!(response.trades[0].status, TradeStatus::Matched);
+                assert_eq!(response.trades[0].status(), TradeStatus::Pending);
                 assert_eq!(response.trades[0].taker.hash, h.hash(taker));
                 assert_eq!(response.trades[0].makers[0].party.hash, maker_hash);
                 matched.push(response);
@@ -236,7 +239,7 @@ async fn concurrent_takers(h: &Harness) -> Result<()> {
     // remaining the service reports is the size net of those reservations.
     let maker_trades = trades_for(&client, maker_hash).await?;
     assert_eq!(maker_trades.len(), 1);
-    assert_eq!(maker_trades[0].transaction_hash, matched[0].trades[0].transaction_hash);
+    assert_eq!(maker_trades[0].id, matched[0].trades[0].id);
     let filled = maker_fills(&maker_trades, maker_hash);
     assert!(filled <= shares(10), "maker over-reserved: {filled}");
     let entry = get_order(&client, maker_hash).await?;
@@ -299,6 +302,7 @@ async fn identical_submissions(h: &Harness) -> Result<()> {
 
     let listed = client
         .get_orders(GetOrdersParameters {
+            authorization: None,
             condition_id: None,
             maker: Some(h.bob.address()),
             status: None,
@@ -309,7 +313,7 @@ async fn identical_submissions(h: &Harness) -> Result<()> {
     assert_eq!(listed[0].hash, hash);
     assert_eq!(listed[0].sequence, accepted[0].sequence);
     assert_eq!(get_order(&client, hash).await?.sequence, accepted[0].sequence);
-    assert_eq!(client.get_capabilities().await?.orders, 1);
+    assert_eq!(client.health().await?.orders, 1);
     let book = client.get_book(GetBookParameters { condition_id: h.condition }).await?;
     assert_eq!(book.yes.bids.len(), 1);
     assert_eq!(book.yes.bids[0].size, shares(10));
@@ -328,8 +332,8 @@ async fn crossing_latency(h: &Harness, client: &HttpClient) -> Result<(Duration,
     let response = submit(client, taker, OrderType::Fok, None, None).await?;
     let elapsed = started.elapsed();
     assert_eq!(response.trades.len(), 1);
-    let transaction_hash = response.trades[0].transaction_hash;
-    await_trade(client, transaction_hash, TradeStatus::Mined).await?;
+    let transaction_hash = h.settled(&response.trades[0]).await?.transaction_hash;
+    h.await_trade(client, transaction_hash, SettlementStatus::Mined).await?;
     eprintln!("crossing submission latency: {elapsed:?}");
     Ok((elapsed, transaction_hash))
 }
@@ -352,7 +356,7 @@ async fn race_maker<F, Fut>(
     client: &HttpClient,
     delay: Duration,
     contend: F,
-) -> Result<(RaceOutcome, Option<Trade>)>
+) -> Result<(RaceOutcome, Option<Settled>)>
 where
     F: FnOnce(OrderEntry) -> Fut,
     Fut: Future<Output = Result<Vec<B256>>>,
@@ -387,9 +391,10 @@ where
             assert_eq!(entry.status, OrderStatus::Matched);
             assert_eq!(entry.remaining, U256::ZERO);
             assert_eq!(trades.len(), 1);
-            assert_eq!(trades[0].transaction_hash, trade.transaction_hash);
+            assert_eq!(trades[0].id, trade.id);
             assert_eq!(get_order(client, taker_hash).await?.status, OrderStatus::Matched);
-            let mined = await_trade(client, trade.transaction_hash, TradeStatus::Mined).await?;
+            let transaction_hash = h.settled(trade).await?.transaction_hash;
+            let mined = h.await_trade(client, transaction_hash, SettlementStatus::Mined).await?;
             Ok((RaceOutcome::TakerWon, Some(mined)))
         }
         Err(error) => {
@@ -450,10 +455,10 @@ async fn cancel_race(h: &Harness) -> Result<()> {
     }
     eprintln!("cancelOrders race: {maker_gone} cancel-first, {taker_won} taker-first");
     assert_eq!(maker_gone + taker_won, 10);
-    let trades = all_trades(client).await?;
+    let trades = h.all_settled(client).await?;
     assert_eq!(trades.len(), taker_won + 1);
-    assert!(trades.iter().all(|trade| trade.status == TradeStatus::Mined));
-    assert_eq!(client.get_capabilities().await?.orders, 0);
+    assert!(trades.iter().all(|trade| trade.status == SettlementStatus::Mined));
+    assert_eq!(client.health().await?.orders, 0);
     service.stop().await?;
     Ok(())
 }
@@ -496,7 +501,7 @@ async fn cancel_all_race(h: &Harness) -> Result<()> {
     eprintln!("cancelAll race: {maker_gone} cancel-first, {taker_won} taker-first");
     assert_eq!(maker_gone + taker_won, 10);
     assert_eq!(all_trades(client).await?.len(), taker_won + 1);
-    assert_eq!(client.get_capabilities().await?.orders, 0);
+    assert_eq!(client.health().await?.orders, 0);
     service.stop().await?;
     Ok(())
 }
@@ -531,10 +536,14 @@ async fn reads_under_saturation(h: &Harness) -> Result<()> {
                     .get_book(GetBookParameters { condition_id: h.condition })
                     .await
                     .map(|_| ()),
-                1 => client.get_order(GetOrderParameters { hash: resting }).await.map(|_| ()),
-                2 => client.get_capabilities().await.map(|_| ()),
+                1 => client
+                    .get_order(GetOrderParameters { authorization: None, hash: resting })
+                    .await
+                    .map(|_| ()),
+                2 => client.health().await.map(|_| ()),
                 _ => client
                     .get_orders(GetOrdersParameters {
+                        authorization: None,
                         condition_id: Some(h.condition),
                         maker: None,
                         status: Some(OrderStatus::Live),
@@ -581,7 +590,7 @@ async fn reads_under_saturation(h: &Harness) -> Result<()> {
     eprintln!("permit saturation: {accepted} accepted, {capacity} capacity, {reads} reads");
     assert!(capacity > 0, "no submission was refused for capacity");
     assert!(accepted > 0, "the single permit admitted nothing");
-    assert_eq!(client.get_capabilities().await?.orders, accepted as u64 + 1);
+    assert_eq!(client.health().await?.orders, accepted as u64 + 1);
     service.stop().await?;
     Ok(())
 }
@@ -616,7 +625,7 @@ async fn drained_maker(h: &Harness) -> Result<()> {
     // Calibrate, and finalize the calibration trade so only this test's races are unresolved.
     let (latency, warm_up) = crossing_latency(h, &client).await?;
     assert!(h.finalize_transaction(warm_up).await?.status());
-    await_trade(&client, warm_up, TradeStatus::Confirmed).await?;
+    h.await_trade(&client, warm_up, SettlementStatus::Confirmed).await?;
     let (mut confirmed, mut failed, mut unmatched, mut unfillable) = (0, 0, 0, 0);
     const ROUNDS: u32 = 8;
     for round in 0..ROUNDS {
@@ -667,7 +676,7 @@ async fn drained_maker(h: &Harness) -> Result<()> {
         match taken {
             Ok(response) => {
                 assert_eq!(response.trades.len(), 1);
-                let transaction_hash = response.trades[0].transaction_hash;
+                let transaction_hash = h.settled(&response.trades[0]).await?.transaction_hash;
                 assert_eq!(maker_trades.len(), 1);
                 assert_eq!(get_order(&client, maker_hash).await?.status, OrderStatus::Matched);
                 let receipt = h.finalize_transaction(transaction_hash).await?;
@@ -678,15 +687,19 @@ async fn drained_maker(h: &Harness) -> Result<()> {
                     "the maker cannot both settle and move its whole balance"
                 );
                 if receipt.status() {
-                    let trade =
-                        await_trade(&client, transaction_hash, TradeStatus::Confirmed).await?;
+                    let trade = h
+                        .await_trade(&client, transaction_hash, SettlementStatus::Confirmed)
+                        .await?;
                     assert!(trade.confirmed_at.is_some());
                     assert_eq!(h.order_status(maker_hash).await?, (true, U256::ZERO));
                     assert_eq!(get_order(&client, maker_hash).await?.status, OrderStatus::Matched);
                     assert_eq!(get_order(&client, taker_hash).await?.status, OrderStatus::Matched);
                     confirmed += 1;
                 } else {
-                    let trade = await_trade(&client, transaction_hash, TradeStatus::Failed).await?;
+                    let trade = h
+                        .await_trade(&client, transaction_hash, SettlementStatus::Reverted)
+                        .await?;
+                    assert_eq!(trade.status(), TradeStatus::Failed);
                     assert!(trade.confirmed_at.is_some());
                     assert_eq!(h.order_status(maker_hash).await?, (false, U256::ZERO));
                     // The drain is still in effect, so recovery blames the reopened maker
@@ -746,14 +759,12 @@ async fn drained_maker(h: &Harness) -> Result<()> {
         "drain race: {confirmed} confirmed, {failed} failed, {unmatched} unmatched, {unfillable} unfillable"
     );
     assert_eq!(confirmed + failed + unmatched + unfillable, ROUNDS as usize);
-    let trades = all_trades(&client).await?;
+    let trades = h.all_settled(&client).await?;
     assert_eq!(trades.len(), confirmed + failed + 1);
-    assert!(
-        trades
-            .iter()
-            .all(|trade| matches!(trade.status, TradeStatus::Confirmed | TradeStatus::Failed))
-    );
-    assert_eq!(client.get_capabilities().await?.orders, 0);
+    assert!(trades.iter().all(|trade| {
+        matches!(trade.status, SettlementStatus::Confirmed | SettlementStatus::Reverted)
+    }));
+    assert_eq!(client.health().await?.orders, 0);
     service.stop().await?;
     Ok(())
 }

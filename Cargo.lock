@@ -1199,6 +1199,7 @@ dependencies = [
  "eyre",
  "metrics",
  "metrics-exporter-prometheus",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

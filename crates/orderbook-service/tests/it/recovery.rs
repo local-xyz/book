@@ -28,7 +28,7 @@ use book_service::{
     backstop::Permit,
     chain::{
         Chain, FinalizedBlock, PermitDigests, PermitEvidence, PoolQuote, PoolReads, PoolState,
-        PoolTrade,
+        PoolStatus, PoolTrade,
     },
     exchange::{Exchange, PreparedMatch},
     operator::{
@@ -40,7 +40,7 @@ use book_service::{
         OrderReservation, PermitRecord, SettlementConflict, SettlementFees, SettlementRecord,
         SettlementStatus, StorageError, StoredOrder,
     },
-    types::rpc::{OrderStatus, OrderType},
+    types::rpc::{Contracts, OrderStatus, OrderType},
 };
 use book_types::{
     ConditionId, MakerFill, MatchKind, Plan, RestingOrder, Side, SignatureType, SignedOrder,
@@ -83,6 +83,21 @@ fn settlement_config() -> SettlementConfig {
     }
 }
 
+/// A market stack around [`EXCHANGE`]; never checked on chain here.
+fn contracts() -> Contracts {
+    Contracts {
+        binary_module: Address::repeat_byte(0xB1),
+        collateral_offramp: Address::repeat_byte(0x0F),
+        collateral_onramp: Address::repeat_byte(0x0E),
+        collateral_token: Address::repeat_byte(0xC0),
+        combinatorial_module: Address::repeat_byte(0xC1),
+        exchange: EXCHANGE,
+        neg_risk_module: Address::repeat_byte(0xB2),
+        position_manager: Address::repeat_byte(0xA1),
+        router: Address::repeat_byte(0x0D),
+    }
+}
+
 fn config() -> Config {
     Config {
         max_concurrent_reads: 2,
@@ -93,6 +108,7 @@ fn config() -> Config {
             rpc_url: "http://127.0.0.1:9/".parse().expect("url"),
             chain_id: CHAIN,
             exchange: EXCHANGE,
+            contracts: contracts(),
             max_concurrent_requests: 2,
             request_timeout: Duration::from_secs(2),
             pool_size: None,
@@ -243,6 +259,23 @@ impl Chain for FakeChain {
     }
 
     async fn pool_state(&self, _pool: Address, _block: B256) -> Result<PoolState, BackstopError> {
+        Err(TransportError::local_usage_str("no backstop in the recovery rig").into())
+    }
+
+    async fn collateral_balance(
+        &self,
+        _token: Address,
+        _account: Address,
+        _block: B256,
+    ) -> Result<U256, alloy::contract::Error> {
+        Err(TransportError::local_usage_str("no collateral in the recovery rig").into())
+    }
+
+    async fn pool_status(
+        &self,
+        _pool: Address,
+        _block: B256,
+    ) -> Result<PoolStatus, alloy::contract::Error> {
         Err(TransportError::local_usage_str("no backstop in the recovery rig").into())
     }
 }

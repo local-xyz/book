@@ -48,6 +48,18 @@ pub enum ExchangeError {
     Unavailable,
 }
 
+/// A configured contracts address that differs from what the Exchange reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("contracts.{name} is {configured} but the Exchange reports {actual}")]
+pub struct ContractsMismatch {
+    /// Wire name of the field.
+    pub name: &'static str,
+    /// Configured address.
+    pub configured: Address,
+    /// Address read from the chain.
+    pub actual: Address,
+}
+
 /// A quote that executed successfully with `eth_call` at one block.
 /// This is neither a reservation nor a transaction receipt.
 #[derive(Debug)]
@@ -200,6 +212,40 @@ impl<P: Provider> Exchange<P> {
             module,
             module_address,
         })
+    }
+
+    /// Check `contracts` against what this Exchange reports at the latest block: its own
+    /// address, `COLLATERAL_TOKEN()`, `POSITION_MANAGER()`, and the manager's modules 1
+    /// through 3. The router and collateral ramps are not referenced by the Exchange and
+    /// cannot be checked here. Returns the first mismatch by wire name.
+    pub async fn verify_contracts(
+        &self,
+        contracts: &crate::types::rpc::Contracts,
+    ) -> Result<Result<(), ContractsMismatch>, ExchangeError> {
+        let block = BlockId::latest();
+        let (positions, collateral) = futures::try_join!(
+            async { self.exchange.POSITION_MANAGER().block(block).call().await },
+            async { self.exchange.COLLATERAL_TOKEN().block(block).call().await },
+        )?;
+        let (binary, neg_risk, combinatorial) = futures::try_join!(
+            self.module_address(positions, U256::from(Module::Binary.id()), block),
+            self.module_address(positions, U256::from(Module::NegRisk.id()), block),
+            self.module_address(positions, U256::from(Module::Combinatorial.id()), block),
+        )?;
+        let observed = [
+            ("exchange", contracts.exchange, *self.address()),
+            ("collateralToken", contracts.collateral_token, collateral),
+            ("positionManager", contracts.position_manager, positions),
+            ("binaryModule", contracts.binary_module, binary),
+            ("negRiskModule", contracts.neg_risk_module, neg_risk),
+            ("combinatorialModule", contracts.combinatorial_module, combinatorial),
+        ];
+        Ok(observed
+            .into_iter()
+            .find(|(_, configured, actual)| configured != actual)
+            .map_or(Ok(()), |(name, configured, actual)| {
+                Err(ContractsMismatch { name, configured, actual })
+            }))
     }
 
     /// `PositionManager.moduleById(module)` at `block`; zero when the module is unregistered.

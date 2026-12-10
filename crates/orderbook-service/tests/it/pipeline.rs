@@ -17,11 +17,12 @@ use alloy::{
 use anyhow::{Context, Result, ensure};
 use book_service::{
     rpc::OrderBookApiClient,
-    types::rpc::{GetOrderParameters, OrderStatus, Rejection, Trade, TradeStatus},
+    storage::SettlementStatus,
+    types::rpc::{GetOrderParameters, OrderStatus, Rejection, TradeStatus},
 };
 use jsonrpsee::http_client::HttpClient;
 
-use crate::exchange::{Harness, WAIT, all_trades, await_order_status, await_trade, gtc, rejection};
+use crate::exchange::{Harness, all_trades, await_order_status, gtc, rejection};
 
 sol! {
     #[sol(rpc)]
@@ -58,33 +59,8 @@ async fn envelope(h: &Harness, hash: B256) -> Result<Envelope> {
     })
 }
 
-/// Poll `getTrades` until the trade with `sequence` satisfies `done`. Trades are located by
-/// sequence because a fee bump changes their transaction hash.
-async fn await_sequence(
-    client: &HttpClient,
-    sequence: u64,
-    what: &str,
-    done: impl Fn(&Trade) -> bool,
-) -> Result<Trade> {
-    tokio::time::timeout(WAIT, async {
-        loop {
-            let trades = all_trades(client).await?;
-            let trade = trades
-                .into_iter()
-                .find(|trade| trade.sequence == sequence)
-                .context("trade disappeared from getTrades")?;
-            if done(&trade) {
-                return Ok::<_, anyhow::Error>(trade);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .with_context(|| format!("trade {sequence} never became {what}"))?
-}
-
 async fn order_status(client: &HttpClient, hash: B256) -> Result<OrderStatus> {
-    Ok(client.get_order(GetOrderParameters { hash }).await?.status)
+    Ok(client.get_order(GetOrderParameters { authorization: None, hash }).await?.status)
 }
 
 async fn set_position_approval(h: &Harness, owner: Address, approved: bool) -> Result<()> {
@@ -132,10 +108,12 @@ async fn pipelined(h: &Harness) -> Result<()> {
         let matched = gtc(&client, h.buy(&h.bob, h.yes, 10, 600_000)?).await?;
         assert_eq!(matched.entry.status, OrderStatus::Matched);
         assert_eq!(matched.trades.len(), 1);
-        assert_eq!(matched.trades[0].status, TradeStatus::Matched);
+        assert_eq!(matched.trades[0].status(), TradeStatus::Pending);
         assert_eq!(matched.trades[0].makers[0].party.hash, *maker);
-        assert_eq!(matched.trades[0].attempt, 0);
-        trades.push(matched.trades[0].clone());
+        let settled = h.settled(&matched.trades[0]).await?;
+        assert_eq!(settled.status, SettlementStatus::Pending);
+        assert_eq!(settled.attempt, 0);
+        trades.push(settled);
     }
     let mut nonces = Vec::new();
     for trade in &trades {
@@ -162,19 +140,19 @@ async fn pipelined(h: &Harness) -> Result<()> {
     assert!(blocks.iter().all(|block| *block == blocks[0]), "{blocks:?}");
     for (trade, maker) in trades.iter().zip(&makers) {
         let confirmed =
-            await_trade(&client, trade.transaction_hash, TradeStatus::Confirmed).await?;
+            h.await_trade(&client, trade.transaction_hash, SettlementStatus::Confirmed).await?;
         assert_eq!(confirmed.sequence, trade.sequence);
         assert_eq!(confirmed.attempt, 0);
         assert!(confirmed.confirmed_at.is_some());
         assert_eq!(h.order_status(*maker).await?, (true, U256::ZERO));
         assert_eq!(h.order_status(trade.taker.hash).await?, (true, U256::ZERO));
     }
-    let listed = all_trades(&client).await?;
+    let listed = h.all_settled(&client).await?;
     assert_eq!(
         listed.iter().map(|trade| (trade.transaction_hash, trade.status)).collect::<Vec<_>>(),
         trades
             .iter()
-            .map(|trade| (trade.transaction_hash, TradeStatus::Confirmed))
+            .map(|trade| (trade.transaction_hash, SettlementStatus::Confirmed))
             .collect::<Vec<_>>()
     );
 
@@ -182,7 +160,8 @@ async fn pipelined(h: &Harness) -> Result<()> {
     let fourth = gtc(&client, h.buy(&h.bob, h.yes, 10, 600_000)?).await?;
     assert_eq!(fourth.trades.len(), 1);
     assert_eq!(fourth.trades[0].makers[0].party.hash, maker4.entry.hash);
-    assert_eq!(envelope(h, fourth.trades[0].transaction_hash).await?.nonce, nonces[2] + 1);
+    let fourth = h.settled(&fourth.trades[0]).await?;
+    assert_eq!(envelope(h, fourth.transaction_hash).await?.nonce, nonces[2] + 1);
     service.stop().await?;
     Ok(())
 }
@@ -215,8 +194,10 @@ async fn independent_revert(h: &Harness) -> Result<()> {
     let second = gtc(&client, taker_b).await?;
     assert_eq!(first.trades[0].makers[0].party.hash, hash_a);
     assert_eq!(second.trades[0].makers[0].party.hash, hash_b);
-    let (settlement_a, settlement_b) =
-        (first.trades[0].transaction_hash, second.trades[0].transaction_hash);
+    let (settlement_a, settlement_b) = (
+        h.settled(&first.trades[0]).await?.transaction_hash,
+        h.settled(&second.trades[0]).await?.transaction_hash,
+    );
     let nonce_a = envelope(h, settlement_a).await?.nonce;
     assert_eq!(envelope(h, settlement_b).await?.nonce, nonce_a + 1);
 
@@ -233,8 +214,9 @@ async fn independent_revert(h: &Harness) -> Result<()> {
     assert!(receipt_b.status());
     assert!(receipt_b.block_number >= receipt_a.block_number);
 
-    let failed = await_trade(&client, settlement_a, TradeStatus::Failed).await?;
-    let confirmed = await_trade(&client, settlement_b, TradeStatus::Confirmed).await?;
+    let failed = h.await_trade(&client, settlement_a, SettlementStatus::Reverted).await?;
+    let confirmed = h.await_trade(&client, settlement_b, SettlementStatus::Confirmed).await?;
+    assert_eq!(failed.status(), TradeStatus::Failed);
     assert!(failed.confirmed_at.is_some());
     assert!(confirmed.confirmed_at.is_some());
     // Recovery blames A's maker, whose revoked approval caused the revert; A's funded gtc
@@ -246,10 +228,13 @@ async fn independent_revert(h: &Harness) -> Result<()> {
     assert_eq!(h.order_status(hash_a).await?, (false, U256::ZERO));
     assert_eq!(h.order_status(hash_b).await?, (true, U256::ZERO));
     assert_eq!(h.order_status(taker_b_hash).await?, (true, U256::ZERO));
-    let trades = all_trades(&client).await?;
+    let trades = h.all_settled(&client).await?;
     assert_eq!(
         trades.iter().map(|trade| (trade.transaction_hash, trade.status)).collect::<Vec<_>>(),
-        vec![(settlement_a, TradeStatus::Failed), (settlement_b, TradeStatus::Confirmed)]
+        vec![
+            (settlement_a, SettlementStatus::Reverted),
+            (settlement_b, SettlementStatus::Confirmed)
+        ]
     );
     set_position_approval(h, h.carla.address(), true).await?;
     service.stop().await?;
@@ -276,8 +261,8 @@ async fn fee_bump(h: &Harness) -> Result<()> {
     let maker_hash = h.hash(&maker);
     gtc(&client, maker).await?;
     let matched = gtc(&client, h.buy(&h.bob, h.yes, 10, 600_000)?).await?;
-    let trade = matched.trades[0].clone();
-    assert_eq!(trade.status, TradeStatus::Matched);
+    let trade = h.settled(&matched.trades[0]).await?;
+    assert_eq!(trade.status, SettlementStatus::Pending);
     assert_eq!(trade.attempt, 0);
     let original = envelope(h, trade.transaction_hash).await?;
     // Drop the committed bytes so only a replacement can ever be included.
@@ -286,11 +271,13 @@ async fn fee_bump(h: &Harness) -> Result<()> {
         Some(trade.transaction_hash)
     );
 
-    let retrying = await_sequence(&client, trade.sequence, "retrying", |current| {
-        current.status == TradeStatus::Retrying
-    })
-    .await?;
+    let retrying = h
+        .await_sequence(&client, trade.sequence, "retrying", |current| {
+            current.status == SettlementStatus::Retrying
+        })
+        .await?;
     assert_eq!(retrying.attempt, 1);
+    assert_eq!(retrying.status(), TradeStatus::Submitted);
     assert_ne!(retrying.transaction_hash, trade.transaction_hash);
     assert_eq!(retrying.timestamp, trade.timestamp);
     assert_eq!(retrying.taker, trade.taker);
@@ -316,10 +303,11 @@ async fn fee_bump(h: &Harness) -> Result<()> {
     h.provider.anvil_set_auto_mine(true).await?;
     let receipt = h.finalize_transaction(retrying.transaction_hash).await?;
     assert!(receipt.status());
-    let confirmed = await_sequence(&client, trade.sequence, "confirmed", |current| {
-        current.status == TradeStatus::Confirmed
-    })
-    .await?;
+    let confirmed = h
+        .await_sequence(&client, trade.sequence, "confirmed", |current| {
+            current.status == SettlementStatus::Confirmed
+        })
+        .await?;
     assert_eq!(confirmed.transaction_hash, receipt.transaction_hash);
     assert_ne!(confirmed.transaction_hash, trade.transaction_hash);
     assert!(confirmed.attempt >= 1);
@@ -352,7 +340,7 @@ async fn capped(h: &Harness) -> Result<()> {
     h.provider.anvil_set_auto_mine(false).await?;
     gtc(&client, h.sell(&h.carla, h.yes, 10, 600_000)?).await?;
     let matched = gtc(&client, h.buy(&h.bob, h.yes, 10, 600_000)?).await?;
-    let trade = matched.trades[0].clone();
+    let trade = h.settled(&matched.trades[0]).await?;
     let original = envelope(h, trade.transaction_hash).await?;
     assert_eq!(
         h.provider.anvil_drop_transaction(trade.transaction_hash).await?,
@@ -361,10 +349,11 @@ async fn capped(h: &Harness) -> Result<()> {
 
     // Three stuck intervals pass; every pass would bump were it not for the cap.
     tokio::time::sleep(Duration::from_secs(3) + Duration::from_millis(500)).await;
-    let trades = all_trades(&client).await?;
+    let trades = h.all_settled(&client).await?;
     assert_eq!(trades.len(), 1);
     assert_eq!(trades[0].sequence, trade.sequence);
-    assert_eq!(trades[0].status, TradeStatus::Matched);
+    assert_eq!(trades[0].status, SettlementStatus::Pending);
+    assert_eq!(trades[0].status(), TradeStatus::Pending);
     assert_eq!(trades[0].attempt, 0);
     assert_eq!(trades[0].transaction_hash, trade.transaction_hash);
     // The committed bytes were rebroadcast unchanged after the drop.
@@ -374,7 +363,8 @@ async fn capped(h: &Harness) -> Result<()> {
 
     let receipt = h.finalize_transaction(trade.transaction_hash).await?;
     assert!(receipt.status());
-    let confirmed = await_trade(&client, trade.transaction_hash, TradeStatus::Confirmed).await?;
+    let confirmed =
+        h.await_trade(&client, trade.transaction_hash, SettlementStatus::Confirmed).await?;
     assert_eq!(confirmed.attempt, 0);
     service.stop().await?;
     Ok(())
@@ -400,14 +390,15 @@ async fn older_envelope(h: &Harness) -> Result<()> {
     let maker_hash = h.hash(&maker);
     gtc(&client, maker).await?;
     let matched = gtc(&client, h.buy(&h.bob, h.yes, 10, 600_000)?).await?;
-    let trade = matched.trades[0].clone();
+    let trade = h.settled(&matched.trades[0]).await?;
     let original_hash = trade.transaction_hash;
     let original = envelope(h, original_hash).await?;
     assert_eq!(h.provider.anvil_drop_transaction(original_hash).await?, Some(original_hash));
-    let retrying = await_sequence(&client, trade.sequence, "retrying", |current| {
-        current.status == TradeStatus::Retrying
-    })
-    .await?;
+    let retrying = h
+        .await_sequence(&client, trade.sequence, "retrying", |current| {
+            current.status == SettlementStatus::Retrying
+        })
+        .await?;
     let replacement_hash = retrying.transaction_hash;
     assert_ne!(replacement_hash, original_hash);
     assert_eq!(envelope(h, replacement_hash).await?.nonce, original.nonce);
@@ -430,15 +421,16 @@ async fn older_envelope(h: &Harness) -> Result<()> {
     assert!(h.provider.get_transaction_receipt(replacement_hash).await?.is_none());
 
     let (service, client) = h.start().await?;
-    let mined = await_sequence(&client, trade.sequence, "mined", |current| {
-        current.status == TradeStatus::Mined
-    })
-    .await?;
+    let mined = h
+        .await_sequence(&client, trade.sequence, "mined", |current| {
+            current.status == SettlementStatus::Mined
+        })
+        .await?;
     assert_eq!(mined.transaction_hash, original_hash);
     assert_eq!(mined.attempt, 0);
     let finalized = h.finalize_transaction(original_hash).await?;
     assert_eq!(finalized.transaction_hash, original_hash);
-    let confirmed = await_trade(&client, original_hash, TradeStatus::Confirmed).await?;
+    let confirmed = h.await_trade(&client, original_hash, SettlementStatus::Confirmed).await?;
     assert_eq!(confirmed.sequence, trade.sequence);
     assert_eq!(confirmed.attempt, 0);
     assert!(confirmed.confirmed_at.is_some());

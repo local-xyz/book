@@ -1,0 +1,15 @@
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": [
+    {
+      "close": "0x7ef40",
+      "collateral": "0x73f780",
+      "high": "0x7ef40",
+      "low": "0x75300",
+      "open": "0x75300",
+      "shares": "0xe4e1c0",
+      "timestamp": 1699999980
+    }
+  ]
+}

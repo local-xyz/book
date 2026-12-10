@@ -1,6 +1,8 @@
 use std::{net::SocketAddr, time::Duration};
 
-use book_service::{AdmissionConfig, BackstopConfig, Config, SettlementConfig};
+use book_service::{
+    AdmissionConfig, BackstopConfig, Config, SettlementConfig, types::rpc::Contracts,
+};
 use clap::{Parser, ValueEnum};
 
 /// Log line encoding.
@@ -38,6 +40,10 @@ pub(crate) struct Cli {
     /// Exchange proxy address.
     #[arg(long, env = "ORDERBOOK_EXCHANGE")]
     exchange: alloy_primitives::Address,
+    /// The market stack as a JSON object with the nine camelCase keys of
+    /// `orderbook_getCapabilities` `contracts`; its `exchange` must equal `--exchange`.
+    #[arg(long, env = "ORDERBOOK_CONTRACTS", value_parser = parse_contracts)]
+    contracts: Contracts,
     /// File containing the dedicated operator private key.
     #[arg(long, env = "ORDERBOOK_OPERATOR_KEY_FILE")]
     operator_key_file: std::path::PathBuf,
@@ -153,6 +159,10 @@ pub(crate) struct Cli {
     backstop_lifetime_secs: u64,
 }
 
+fn parse_contracts(value: &str) -> Result<Contracts, String> {
+    serde_json::from_str(value).map_err(|error| format!("invalid contracts JSON: {error}"))
+}
+
 impl Cli {
     /// Process-level settings, read before the rest is converted into a [`Config`].
     pub(crate) fn process(&self) -> Process {
@@ -176,6 +186,7 @@ impl From<Cli> for Config {
             rpc_url: cli.rpc_url,
             chain_id: cli.chain_id,
             exchange: cli.exchange,
+            contracts: cli.contracts,
             max_concurrent_requests: cli.max_concurrent_book_requests,
             request_timeout: Duration::from_secs(cli.book_request_timeout_secs),
             pool_size: cli.database_pool_size,

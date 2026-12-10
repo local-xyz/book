@@ -19,7 +19,8 @@
         "timestamp": "0x6553f100",
         "tokenId": "0x1212121212121212121212121212121212121212121212121212121212121200"
       },
-      "orderType": "gtd"
+      "orderType": "gtd",
+      "routing": "hybrid"
     }
   ]
 }

@@ -36,6 +36,22 @@ pub struct CancelAll {
     pub timestamp: u64,
 }
 
+/// Maker-signed EIP-712 `Authorize(uint256 timestamp)`: lets the operator show the maker its
+/// own orders' signatures. Valid while `timestamp` is within [`MAX_TIMESTAMP_LEAD`] seconds
+/// of the server clock, either side.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Authorization {
+    /// Maker authorizing the request.
+    pub maker: Address,
+    /// EIP-712 authorization signature.
+    pub signature: Bytes,
+    /// Signature validation method.
+    pub signature_type: SignatureType,
+    /// Signing time in Unix seconds.
+    pub timestamp: u64,
+}
+
 /// Maker-signed cancellation in one condition, with an acceptance cutoff.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

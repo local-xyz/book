@@ -168,7 +168,10 @@ async fn unprepared_until_prepared(h: &Harness) -> Result<()> {
     // A sell has no positions either, but the reason reported is still preparation.
     let refused = gtc(&client, h.sell(&h.carla, yes, 10, 600_000)?).await.unwrap_err();
     assert_eq!(rejection(&refused), (-32003, Some(Rejection::Unprepared)));
-    let unknown = client.get_order(GetOrderParameters { hash: h.hash(&buy) }).await.unwrap_err();
+    let unknown = client
+        .get_order(GetOrderParameters { authorization: None, hash: h.hash(&buy) })
+        .await
+        .unwrap_err();
     assert_eq!(rejection(&unknown), (NOT_FOUND_CODE, None));
 
     // Preparation is permissionless; bob does it through the binding.

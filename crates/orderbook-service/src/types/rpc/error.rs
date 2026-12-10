@@ -20,6 +20,9 @@ pub enum Rejection {
     Failed,
     /// Malformed, badly signed, or inconsistent with the requested policy.
     Invalid,
+    /// The maker holds the most live orders `limits.maxLiveOrders` allows. This service sets
+    /// no per-maker cap, so it never rejects with this.
+    Limited,
     /// The order is already fully matched.
     Matched,
     /// Settlement is unresolved and may still execute.
@@ -49,6 +52,7 @@ impl Rejection {
             Self::Invalid => INVALID_PARAMS_CODE,
             Self::Cancelled | Self::Duplicate | Self::Matched | Self::Pending => -32002,
             Self::Unfillable | Self::Unfunded | Self::Unmatched | Self::Unprepared => -32003,
+            Self::Limited => CAPACITY_CODE,
             Self::Failed => -32015,
         }
     }
