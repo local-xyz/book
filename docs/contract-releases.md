@@ -8,7 +8,9 @@ checkout on the developer's machine.
 **Status:** Book now includes Grid's order book code, pinned source submodules,
 contract builds, ABI checks, and a PostgreSQL/Anvil integration harness. The Rust
 interfaces remain handwritten `alloy::sol!` declarations checked against the
-built ABIs; there is no binding generator or release workflow. The YAML remains
+built ABIs; there is no binding generator. A release workflow exists
+(`.github/workflows/release.yml`): a `v*` tag publishes `ghcr.io/local-xyz/book`
+with the tag, `latest`, and the short commit. The YAML remains
 an unimplemented Relay-backed proposal; the current service uses CLI/environment
 configuration and direct operator transactions. See [the migration](migration.md).
 
@@ -51,22 +53,26 @@ Book uses pinned submodules under `tests/`, in the same role as Relay's
 `tests/account`. Gitlinks are the source pins; a separate contract release is
 not required. Book remains a separate repository outside Grid.
 
-| Path | Repository | Initial commit | Fixture purpose |
+| Path | Repository | Pinned commit | Fixture purpose |
 | --- | --- | --- | --- |
-| `tests/account` | `account-contracts` | `b026a6a3e877e8110e1e36c57f63dbd5d5b154e6` | Porto signatures, delegation, account upgrades, Relay settlement; matches Relay `v0.1.1`. |
-| `tests/markets` | `market-contracts` | `68ee98850eaa833dee6cb2116325465773c5ef55` | Exchange, collateral, positions, market modules. |
-| `tests/oracle` | `oracle-contracts` | `5abb096e6b9b339916855facfb664ac6f555df57` | Market resolution and full-stack fixture prerequisites. |
-| `tests/lmsr` | `lmsr-contracts` | `c7c2b3e8600b2d4feb092e85b1d80d8abac14449` | Hybrid execution and TradingPolicy permits. |
-| `tests/contracts-std` | `contracts-std` | `37fea581519339443c42c4b1b16f22ede6517486` | Shared deployment/configuration/funding and localnet tooling. |
+| `tests/account` | `account-contracts` | `7211d01ba594c90bddc5baee7230733955171605` | Porto signatures, delegation, account upgrades, Relay settlement. |
+| `tests/markets` | `market-contracts` | `cc411518a57f960fd5b2994c54a4f50a977e06a5` | Exchange, collateral, positions, market modules. |
+| `tests/oracle` | `oracle-contracts` | `f23674b84a863c234803feca84aecaa17fae71b5` | Market resolution and full-stack fixture prerequisites. |
+| `tests/lmsr` | `lmsr-contracts` | `378eb5c58eb7ad414255fbdac67ebd67511c4429` | Hybrid execution and TradingPolicy permits. |
+| `tests/contracts-std` | `contracts-std` | `d600d6e605c9a7db5685f091ee2610de2e2535a2` | Shared deployment/configuration/funding and localnet tooling. |
+
+`git submodule status` is the authority; the table is refreshed from it when the
+pins move.
 
 The four non-account pins come from Better Infra's recorded Git tree. Its account
 pin differs, so Book instead uses Relay's pin. These choices establish traceable
 inputs; they do not establish a tested Book release.
 
 Nested pins are preserved, not rewritten. In particular, LMSR and oracle pin
-market `620c1b205e6620b1984350ae17ad988a86ba9735`, while the top-level market pin
-is `68ee98850eaa833dee6cb2116325465773c5ef55`. Between those revisions, market's
-tracked changes are deployment records and its contracts-std gitlink. Account
+market `24508559910071a2c85bb3262b3ea56f14fa4d8b`, while the top-level market pin
+is `cc411518a57f960fd5b2994c54a4f50a977e06a5`. Between those revisions, market's
+tracked changes are its deployment scripts and records, and the MarketRegistry
+and its tests. Account
 also pins a different contracts-std revision. These differences must be reviewed
 when implementing deployment and integration tests; compiling both trees alone
 does not prove their deployment behavior is interchangeable.

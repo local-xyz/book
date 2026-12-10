@@ -123,7 +123,9 @@ come from the wire fixtures and do not validate against a real Exchange.
 
 The protocol is the TypeScript `RpcSchema.Orderbook` (Grid monorepo
 `packages/market`); its wire fixtures are vendored under
-`crates/orderbook-service/tests/fixtures/orderbook` and checked in CI. Each
+`crates/orderbook-service/tests/fixtures/orderbook` and checked by the
+workspace test suite (`make pr` / `cargo test`); CI runs only the release
+image build. Each
 method takes one object in `params`, except `getCapabilities` (an optional
 array of chain IDs) and `health` (none). Field names are camelCase. Amounts,
 prices, sizes, balances, and the signed order's `timestamp` are hexadecimal
