@@ -9,7 +9,7 @@ operator key are required; there is no quote-only mode.
 
 ## Configuration
 
-All five admission settings are required. The process does not start without them.
+All six admission settings are required. The process does not start without them.
 
 | Flag | Environment variable | Meaning |
 | --- | --- | --- |
@@ -17,6 +17,7 @@ All five admission settings are required. The process does not start without the
 | `--rpc-url` | `ORDERBOOK_RPC_URL` | Ethereum HTTP RPC endpoint used to validate orders and submit settlements. |
 | `--chain-id` | `ORDERBOOK_CHAIN_ID` | Expected chain ID. A mismatch prevents startup. |
 | `--exchange` | `ORDERBOOK_EXCHANGE` | Exchange proxy address. It must have deployed code. |
+| `--contracts` | `ORDERBOOK_CONTRACTS` | The market stack as one JSON object, served as `orderbook_getCapabilities` `contracts` (see [Capabilities and health](#capabilities-and-health)). |
 | `--operator-key-file` | `ORDERBOOK_OPERATOR_KEY_FILE` | File containing the dedicated operator's hexadecimal private key. |
 
 Optional settings:
@@ -27,7 +28,7 @@ Optional settings:
 | `--metrics-address` | `ORDERBOOK_METRICS_ADDRESS` | unset | Serve Prometheus metrics at `GET /metrics` on this address. Disabled when unset. |
 | `--log-format` | `ORDERBOOK_LOG_FORMAT` | `text` | `text` or `json` (one object per line, span fields flattened). Verbosity comes from `RUST_LOG`, default `info`. |
 | `--max-concurrent-book-requests` | | `4` | Simultaneous admission or cancellation requests. |
-| `--max-concurrent-book-reads` | | `32` | Simultaneous lookups (`getOrder`, `getOrders`, `getTrades`, `getBook`, `getCapabilities`). Reads never wait on submissions. |
+| `--max-concurrent-book-reads` | | `32` | Simultaneous lookups (`getOrder`, `getOrders`, `getTrades`, `getBook`, `getCandles`, `health`). Reads never wait on submissions. |
 | `--book-request-timeout-secs` | | `15` | Deadline for one complete book request, including database and chain calls. |
 | `--database-pool-size` | | requests + reads + 2 | PostgreSQL pool size. Must be at least the request limit plus the read limit. |
 | `--settlement-poll-interval-secs` | | `1` | Seconds between settlement recovery passes. |
@@ -68,20 +69,21 @@ export ORDERBOOK_DATABASE_URL='postgres://user:password@localhost/book'
 export ORDERBOOK_RPC_URL='http://localhost:8545'
 export ORDERBOOK_CHAIN_ID='31337'
 export ORDERBOOK_EXCHANGE='0xYourExchangeProxyAddress'
+export ORDERBOOK_CONTRACTS='{"binaryModule":"0x…","collateralOfframp":"0x…","collateralOnramp":"0x…","collateralToken":"0x…","combinatorialModule":"0x…","exchange":"0xYourExchangeProxyAddress","negRiskModule":"0x…","positionManager":"0x…","router":"0x…"}'
 export ORDERBOOK_OPERATOR_KEY_FILE='/path/to/operator.key'
 cargo run --locked -p book
 ```
 
-Startup checks the chain ID, the Exchange code, the database migrations, and
-`Exchange.isOperator` for the key. Ctrl+C or SIGTERM stops admission, stops the
+Startup checks the chain ID, the Exchange code, `ORDERBOOK_CONTRACTS` against the
+Exchange, the database migrations, and `Exchange.isOperator` for the key. Ctrl+C or SIGTERM stops admission, stops the
 recovery worker, and waits for accepted work up to `--shutdown-timeout-secs`.
 The executable exits with an error if the deadline expires.
 
-Check capabilities:
+Check health:
 
 ```sh
 curl http://127.0.0.1:8548 -H 'content-type: application/json' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"orderbook_getCapabilities","params":[]}'
+  --data '{"jsonrpc":"2.0","id":1,"method":"orderbook_health"}'
 ```
 
 Submit a GTD sell order:
@@ -119,26 +121,32 @@ come from the wire fixtures and do not validate against a real Exchange.
 
 ## Protocol
 
-Each method takes one object in `params`. Field names are camelCase. Amounts,
-prices, sizes, and the signed order's `timestamp` are hexadecimal quantities;
-sequence numbers, page cursors, chain IDs, expirations, and server timestamps
-are JSON numbers. Condition IDs are 31 bytes; order and transaction hashes are
+The protocol is the TypeScript `RpcSchema.Orderbook` (Grid monorepo
+`packages/market`); its wire fixtures are vendored under
+`crates/orderbook-service/tests/fixtures/orderbook` and checked in CI. Each
+method takes one object in `params`, except `getCapabilities` (an optional
+array of chain IDs) and `health` (none). Field names are camelCase. Amounts,
+prices, sizes, balances, and the signed order's `timestamp` are hexadecimal
+quantities; sequence numbers, page cursors, chain IDs, expirations, counts, and
+server timestamps are JSON numbers. Condition IDs are 31 bytes; order and transaction hashes are
 32 bytes. Absent optional fields are omitted. Raw signed transaction bytes never
 appear in a response. JSON-RPC batches are disabled.
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `orderbook_submitOrder` | `order`, `orderType` (`gtc`, `gtd`, `fok`, `fak`), `expiration?`, `postOnly?`, `backstop?` (`slippageBps`, `fak` only) | `entry`, `trades`, and `backstop?`: the signed LMSR permit for the `fak` remainder, when one was issued. Trades are `matched`, not yet on chain. |
-| `orderbook_getOrder` | `hash` | The order entry. Unknown hashes return `-32001`. |
-| `orderbook_getOrders` | `conditionId?`, `maker?`, `status?`, `index?`, `limit`, `sort` | Entries in sequence order. |
-| `orderbook_getTrades` | `account?`, `conditionId?`, `hash?`, `index?`, `limit`, `sort` | Trades with their settlement status. |
+| `orderbook_submitOrder` | `order`, `orderType` (`gtc`, `gtd`, `fok`, `fak`), `expiration?`, `postOnly?`, `routing?` (`book`, `hybrid`), `authorization?`, `backstop?` (`slippageBps`, `fak` only) | `entry`, `trades`, and `backstop?`: the signed LMSR permit for the `fak` remainder, when one was issued. Trades are `pending`, not yet on chain. |
+| `orderbook_getOrder` | `hash`, `authorization?` | The order entry. Unknown hashes return `-32001`. |
+| `orderbook_getOrders` | `conditionId?`, `maker?`, `status?`, `authorization?`, `index?`, `limit`, `sort` | Entries in sequence order. |
+| `orderbook_getTrades` | `account?`, `conditionId?`, `hash?`, `id?`, `status?`, `index?`, `limit`, `sort` | Trades in sequence order (see [Trades](#trades)). |
 | `orderbook_getBook` | `conditionId` | Bid and ask levels for `yes` and `no`, and `backstop?`: the pool's state at the pinned block (`pool`, `blockHash`, `bWad`, `reserves`, one-share `yes`/`no` `bid`/`ask`) when the condition has a configured pool. |
+| `orderbook_getCandles` | `conditionId`, `interval` (`1m`, `5m`, `15m`, `1h`, `4h`, `1d`), `limit`, `before?` | Candles over confirmed trades, oldest first (see [Candles](#candles)). |
 | `orderbook_cancelOrders` | `cancel` with `hashes`, `maker`, `signature`, `signatureType` | `cancelled` and `notCancelled`. |
 | `orderbook_cancelMarket` | `cancel` with `conditionId`, `maker`, `signature`, `signatureType`, `timestamp` | `cancelled`. |
 | `orderbook_cancelAll` | `cancel` with `maker`, `signature`, `signatureType`, `timestamp` | `cancelled`. |
-| `orderbook_getCapabilities` | none | Chain ID, Exchange, operator, live order count, last sequence, server time, `ready`, `settlements`, `recovery`, `backstop`. |
+| `orderbook_getCapabilities` | optional chain IDs | This chain's `contracts`, `limits`, `operators`, and `pools`, keyed by hex chain ID; `{}` when the IDs exclude it. |
+| `orderbook_health` | none | `accounts`, `float`, `halted`, `operator`, `orders`, `pending`, `pools`, `sequence`, `timestamp`, and the `diagnostics` extension. |
 
-Protocol limits: `limit` is at most 1000, `cancelOrders` names 1 to 100
+Protocol limits: `limit` is 1 to 1000, `cancelOrders` names 1 to 100
 distinct hashes, a `gtd` `expiration` is at least 60 seconds ahead, and a cancel
 `timestamp` is at most 60 seconds ahead of the server clock. `backstop` is
 accepted only with `orderType: "fak"`; on any other type the request is `-32602`
@@ -146,7 +154,10 @@ accepted only with `orderType: "fak"`; on any other type the request is `-32602`
 `slippageBps` above the pool's `maxSlippageBps` is `-32602` `invalid` ("backstop
 slippage exceeds the pool policy maximum"). Every other reason not to issue a
 permit is a decline: the response simply has no `backstop` and the `fak` is
-filled from the book alone.
+filled from the book alone. `routing: "hybrid"` (book, then the condition's
+pool) is accepted but filled from the book alone: this service settles no pool
+leg itself, and its pool route is the separate `backstop` permit above.
+`hybrid` with `postOnly` is `-32602` `invalid`, as in the TypeScript operator.
 
 ### Orders
 
@@ -156,6 +167,11 @@ The signed order contains `salt`, `maker`, `signer`, `tokenId`, `makerAmount`,
 `signatureType`. Encode `metadata` and `builder` as 32-byte hashes. Use the
 `Polymarket CTF Exchange` signing domain, version `3`. Grid account signatures also
 require the account's replay-safe wrapper and Exchange checker permission.
+An entry's `order.signature` is present only for its maker, so nobody else can
+resubmit a withdrawn order: on the maker's own `submitOrder` and cancel
+responses, and on `getOrder` and `getOrders` requests that carry the maker's
+`authorization` (see [Cancels](#cancels)). Other readers get the order without
+`signature`.
 Orders must use whole-share quantities, six-decimal prices strictly between zero
 and one, and zero fees. Every order entry returned by `submitOrder`, `getOrder`,
 `getOrders`, and the cancel methods carries `remaining` and `reserved` as hex
@@ -205,6 +221,7 @@ Cancellations are signed in the `localxyz Orderbook` EIP-712 domain, version
 | `cancelOrders` | `CancelOrders(bytes32[] orderHashes)` |
 | `cancelMarket` | `CancelMarket(bytes32 conditionId,uint256 timestamp)` |
 | `cancelAll` | `CancelAll(uint256 timestamp)` |
+| `authorization` | `Authorize(uint256 timestamp)` |
 
 The 31-byte condition is left-padded to `bytes32`. ERC-1271 signatures are
 checked by calling `isValidSignature` on the maker at one canonical block. The
@@ -215,12 +232,51 @@ remembered for the signing maker: a later submission of that order by anyone is
 refused as `cancelled`. Another account's cancel naming the hash has no effect
 on it, and repeating the cancel reports `unknown` again.
 
-### Capabilities
+An `authorization` is `{ maker, signature, signatureType, timestamp }` over
+`Authorize`. It is valid while `timestamp` is within 60 seconds of the server
+clock, either side, and the signature verifies for `maker` at the latest block.
+A stale or unverifiable authorization is refused as `-32602` `invalid`, not
+ignored. On `submitOrder` it must name the order's maker; the service does not
+require it there, including to resubmit an `invalid` order (the TypeScript
+operator does).
 
-`orderbook_getCapabilities` always returns every field:
+### Capabilities and health
 
-- `ready`: `false` once shutdown has started. Capabilities still answers while
+`orderbook_getCapabilities` is static for the process. It answers with no I/O:
+
+- `contracts`: `ORDERBOOK_CONTRACTS`, a JSON object with `binaryModule`,
+  `collateralOfframp`, `collateralOnramp`, `collateralToken`,
+  `combinatorialModule`, `exchange`, `negRiskModule`, `positionManager`, and
+  `router`. Every address must be nonzero and `exchange` must equal
+  `--exchange`. At startup the service reads the Exchange's `COLLATERAL_TOKEN`
+  and `POSITION_MANAGER`, and the position manager's `moduleById` for modules
+  1, 2, and 3, and refuses to start on any difference. `router` and the two
+  collateral ramps have no on-chain link the service can follow. They are
+  served as configured.
+- `limits`: what admission enforces before any chain read. `minPrice` `0x1`
+  and `maxPrice` `0xf423f` (prices strictly between zero and one on the
+  six-decimal grid), `minShares` `0xf4240` (one whole share), and
+  `minCollateral` `0x1`. `maxLiveOrders` is absent: the service caps live
+  orders per condition (`--max-live-orders`), not per maker.
+- `operators`: the operator address, which settles every trade.
+- `pools`: one `{ address, conditionId, settler }` per configured backstop
+  pool, sorted by condition. Empty when the backstop is disabled.
+
+`orderbook_health` is read at the latest block. Its fields:
+
+- `accounts` and `float`: the operator's collateral balance.
+- `operator`: the operator address.
+- `orders`: the live order count.
+- `pending`: unresolved settlements, that is, `pending` and `submitted` trades.
+- `pools`: each backstop pool's `funded` (`bWad` nonzero) and `paused` state.
+- `sequence`: the last event sequence.
+- `timestamp`: the server time.
+- `halted`: `true` once shutdown has started. Health still answers while
   requests drain; other methods return `-32000`.
+
+It also carries the Rust `diagnostics` extension, which TypeScript clients
+ignore:
+
 - `settlements`: `pending`, `retrying`, and `mined` counts for this Exchange,
   and `oldestPendingAge` in seconds since the oldest unmined settlement was
   committed (`null` when none is unmined).
@@ -234,6 +290,53 @@ on it, and repeating the cancel reports `unknown` again.
   disabled), the number of `pools`, and `permits` counts (`issued`, `consumed`,
   `expired`) for this chain. An expired permit superseded by a new one under
   the same nonce is counted once, as `issued`.
+
+### Trades
+
+A trade is reported by `submitOrder` and `getTrades` as a union on `status`.
+Every trade carries `id`, `conditionId`, `sequence`, `settler` (the operator),
+`taker`, and `makers` (each with `kind`: `complementary`, `mint`, or `merge`).
+The ledger's finer settlement state maps onto the wire like this:
+
+| Ledger state | `status` | Extra fields |
+| --- | --- | --- |
+| committed, not mined | `pending` | none |
+| fee-bumped, not mined (`retrying`), or mined, not final | `submitted` | `bundleId` |
+| finalized success | `confirmed` | `bundleId`, `timestamp` (finality time), `transactionHash` |
+| finalized revert | `failed` | `bundleId`, `reason`: "settlement transaction reverted on chain" |
+| abandoned (nonce consumed by another transaction) | `failed` | `reason`: "settlement nonce was consumed by another transaction" |
+
+- `id` is the TypeScript operator's proposal id:
+  `keccak256(abi.encode(takerHash, makerHashes, makerFillAmounts, sequence))`,
+  derived from the stored plan.
+- `bundleId` is the hash of the settlement's current transaction. This service
+  submits plain transactions, not bundles. The hash changes on every fee bump
+  while the trade is `submitted`; at finality it is the envelope that was
+  included, which may be an older one.
+- The commit time, the attempt count, and the envelope history stay in the
+  ledger and the logs; they are not on the wire.
+- `getTrades` filters by `status` (on the wire value) and by `id`. Ids are
+  derived, not stored, so an `id` lookup walks the other filters' matches in
+  page order and stops at the first match.
+
+### Candles
+
+`orderbook_getCandles` aggregates a condition's `confirmed` trades, as the
+TypeScript book does:
+
+- Buckets are `interval` wide. A trade's bucket is its finality time rounded
+  down to a multiple of the width, and a candle's `timestamp` is its bucket.
+- A trade's price is collateral per YES share: `collateral * 1e6 / shares`,
+  rounded half up, from the taker's side. When the taker traded NO, the price
+  is `1e6` minus that.
+- `open` and `close` are the first and last price in the bucket; `high` and
+  `low` are the extremes. `collateral` and `shares` are the taker sides'
+  totals, and trades with zero shares are skipped.
+- The response is the latest `limit` candles that open before `before` (no
+  bound when absent), oldest first. Empty buckets have no candle.
+
+The query streams the condition's confirmed settlements newest first and stops
+once `limit` candles are complete.
 
 ### Errors
 
@@ -250,6 +353,7 @@ on it, and repeating the cancel reports `unknown` again.
 | `-32003` | `unfillable` | The Exchange rejects the only available match (the message names the decoded Exchange error, for example `: NotCrossing`), or the liquidity changed between planning and commit. Resubmit. |
 | `-32003` | `unprepared` | The combinatorial condition has not been prepared on chain. Call `CombinatorialModule.prepareCondition` and resubmit. |
 | `-32015` | `failed` | Defined by the protocol. Not produced by this service. |
+| `-32005` | `limited` | Defined by the protocol (rate limits). Not produced by this service. |
 | `-32001` | none | No accepted order has this hash. |
 | `-32005` | none | No book request, read, or matching capacity. |
 | `-32000` | none | Shutting down, the request deadline passed, or the Exchange is paused. The order was not accepted unless `getOrder` lists it. |
@@ -264,7 +368,7 @@ is the on-chain remaining amount at validation minus locally settled fills minus
 `reserved`, the size held by trades that are committed but not yet final, minus
 the slack those fills and trades left (below). Reservations are released at
 finality, not when a settlement is first mined: `reserved` stays non-zero
-through `matched`, `retrying`, and `mined` and drops to `0` when the trade is
+through `pending` and `submitted` and drops to `0` when the trade is
 `confirmed` or `failed`. An order that expired between its reservation and the
 mining of a successful settlement that fills it completely becomes `matched`. A
 `gtd` order needs `expiration` at least 60 seconds ahead. `fok` and `fak` never
@@ -371,7 +475,7 @@ counts in `orderbook_backstop_permits_total`; the `issued` count is exported as
 logged and leave it `issued` for the next pass. An expired permit never consumed
 its nonce, so the trader's next permit is signed under the same nonce and
 supersedes the expired row; `consumed` rows are kept. Execution of the pool leg
-is not yet reported through the protocol beyond the `getCapabilities` counts.
+is not yet reported through the protocol beyond the `health` diagnostics counts.
 
 `getBook` reports the pool's state (`bWad`, `reserves`, one-share prices) at the
 block the book was read; a failed pool read logs at `warn` and omits `backstop`.
@@ -380,7 +484,9 @@ dust can only be exited through the pool.
 
 ### Settlement
 
-A trade is `matched`, `retrying`, `mined`, `confirmed`, or `failed`.
+In the ledger a settlement is `pending`, `retrying`, `mined`, `confirmed`, or
+`reverted` (abandoned is `reverted` without a receipt); [Trades](#trades) gives
+the wire status of each.
 `submitOrder` commits the signed transaction, its reservations, and its nonce
 before it responds, then broadcasts. Up to `--max-unmined-settlements` may be
 unmined at once; they take consecutive nonces and resolve independently. The
@@ -391,9 +497,9 @@ recovery worker runs every `--settlement-poll-interval-secs`:
   `--settlement-stuck-after-secs`; the first send after a restart is immediate.
 - An envelope unmined for `--settlement-stuck-after-secs` is replaced by a
   fee-bumped envelope with the same calldata and nonce (fees are the higher of
-  the current estimate and 112.5% of the previous envelope). The trade becomes
-  `retrying`, `transactionHash` names the replacement, and `attempt` counts the
-  replacements. Bumps stop at `--max-fee-bumps` or when the required fee would
+  the current estimate and 112.5% of the previous envelope). The settlement
+  becomes `retrying` (`submitted` on the wire) and `bundleId` names the
+  replacement. Bumps stop at `--max-fee-bumps` or when the required fee would
   exceed `--max-fee-per-gas-gwei`; the current bytes are then rebroadcast
   unchanged.
 - Receipts are checked for the current envelope and every older one, because a
@@ -404,8 +510,9 @@ recovery worker runs every `--settlement-poll-interval-secs`:
   stays `mined`, so one lagging RPC read does not trigger a rebroadcast.
 - Finality applies once, when the receipt is in a canonical block at or below
   the `finalized` head. A success applies fills; a revert releases reservations
-  and returns `gtc` and `gtd` orders to `live`. `transactionHash` is then fixed
-  to the envelope that was included, which may be an older one.
+  and returns `gtc` and `gtd` orders to `live`. `bundleId` and
+  `transactionHash` are then fixed to the envelope that was included, which may
+  be an older one.
 - After a revert, every party returned to `live` is re-validated against the
   Exchange at the current head. A party the chain reports filled is closed
   `matched`; one it rejects (unfunded, unapproved, bad signature, disabled
@@ -419,12 +526,12 @@ recovery worker runs every `--settlement-poll-interval-secs`:
   RPC errors, and send errors retain reservations.
 
 Restart resumes every unresolved settlement from its stored envelopes. Poll
-`orderbook_getTrades` or `orderbook_getOrder` for the outcome. `Trade.timestamp`
-is the commit time; `Trade.confirmedAt` is set at finality. Use a dedicated
+`orderbook_getTrades` (by `id`) or `orderbook_getOrder` for the outcome. A
+`confirmed` trade's `timestamp` is its finality time. Use a dedicated
 operator and one database for processes that share assets or an operator.
 Instances sharing a database elect one recovery owner per chain and Exchange
 through a PostgreSQL session lock; the others skip their passes until the
-owner's connection drops. `orderbook_getCapabilities` reports `recovery.owner`. The
+owner's connection drops. `orderbook_health` reports `diagnostics.recovery.owner`. The
 lock is released as soon as the server notices the owner's session is gone,
 which is immediate for a crash or clean exit but, for a host that vanishes
 without closing its sockets, waits on the server's TCP keepalive
@@ -439,8 +546,8 @@ the service: an accepted crossing order causes the operator to spend gas.
 ## Observability
 
 Logs are `tracing` events inside per-request spans (`submit`, `get_order`,
-`list_orders`, `list_trades`, `depth`, `cancel_orders`, `cancel_market`,
-`cancel_all`, `getCapabilities`) keyed by order hash, maker, or condition, and
+`list_orders`, `list_trades`, `depth`, `candles`, `cancel_orders`,
+`cancel_market`, `cancel_all`, `health`) keyed by order hash, maker, or condition, and
 per-settlement spans (`broadcast`, `reconcile`, `bump`, `recover`) keyed by
 settlement hash, nonce, and attempt. Accepted orders, committed settlements, and
 every settlement transition log at `info`; under-lock re-check rejections,

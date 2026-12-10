@@ -21,7 +21,7 @@ cargo run --locked --bin book -- --help
 ```
 
 Supply `ORDERBOOK_DATABASE_URL`, `ORDERBOOK_RPC_URL`, `ORDERBOOK_CHAIN_ID`,
-`ORDERBOOK_EXCHANGE`, and `ORDERBOOK_OPERATOR_KEY_FILE`, then run:
+`ORDERBOOK_EXCHANGE`, `ORDERBOOK_CONTRACTS`, and `ORDERBOOK_OPERATOR_KEY_FILE`, then run:
 
 ```sh
 make run
