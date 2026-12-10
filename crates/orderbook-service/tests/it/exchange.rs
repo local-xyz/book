@@ -214,7 +214,7 @@ fn run_export() -> Result<Exported> {
         .arg(config_path)
         .args(["--match-contract", "GridExchangeFixture", "--match-test", "test_export"])
         .env("BOOK_EXCHANGE_FIXTURE", directory.path())
-        .env("BOOK_ACCOUNT_ARTIFACT", account.join("out/IthacaAccount.sol/IthacaAccount.json"))
+        .env("BOOK_ACCOUNT_ARTIFACT", account.join("out/GridAccount.sol/GridAccount.json"))
         .output()
         .context("forge must be on PATH")?;
     ensure!(
