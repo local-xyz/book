@@ -26,7 +26,8 @@ use book_service::{
         CancelOrders, CancelOrdersParameters, Candle, GetBookParameters, GetCandlesParameters,
         GetOrderParameters, GetOrdersParameters, GetTradesParameters, HealthAccount, Interval,
         NotCancelledReason, OrderStatus, OrderType, PageParameters, PriceLevel, Rejection,
-        SortDirection, SubmitOrderParameters, Trade, TradeSettlement, TradeStatus,
+        SortDirection, SubmitOrderParameters, SubmitOrderResponse, Trade, TradeSettlement,
+        TradeStatus,
     },
 };
 use book_types::{ConditionId, MatchKind, SHARE, SignatureType, SignedOrder};
@@ -145,6 +146,31 @@ fn eoa_authorization(
         signature_type: SignatureType::Eoa,
         timestamp,
     })
+}
+
+/// Resubmit an order the book closed as `invalid` as a GTC: refused without its maker's
+/// authorization, so a reader of the signed order cannot revive it, then accepted with it.
+async fn resubmit_invalid(
+    chain: &Chain,
+    client: &HttpClient,
+    signer: &PrivateKeySigner,
+    order: SignedOrder,
+) -> Result<SubmitOrderResponse> {
+    let submission = |authorization: Option<Authorization>| SubmitOrderParameters {
+        authorization,
+        expiration: None,
+        order: order.clone(),
+        order_type: OrderType::Gtc,
+        post_only: None,
+        routing: None,
+        backstop: None,
+    };
+    let refused = client.submit_order(submission(None)).await.unwrap_err();
+    assert_eq!(rejection(&refused), (INVALID_PARAMS_CODE, Some(Rejection::Invalid)));
+    assert!(refused.to_string().contains("resubmit with the maker's authorization"), "{refused}");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let authorization = eoa_authorization(chain, signer, order.maker, now)?;
+    Ok(client.submit_order(submission(Some(authorization))).await?)
 }
 
 fn page(index: Option<u64>, limit: u64, sort: SortDirection) -> PageParameters {
@@ -484,10 +510,10 @@ async fn reverted_settlement(h: &Harness) -> Result<()> {
     let book = client.get_book(GetBookParameters { condition_id: h.condition }).await?;
     assert!(book.yes.asks.is_empty() && book.yes.bids.is_empty());
 
-    // An invalid order may be resubmitted once its maker is funded; released reservations
+    // An invalid order may be resubmitted by its maker once funded; released reservations
     // then let it match again.
     set_position_approval(h, h.carla.address(), true).await?;
-    let resubmitted = gtc(&client, maker).await?;
+    let resubmitted = resubmit_invalid(h, &client, &h.carla, maker).await?;
     assert_eq!(resubmitted.entry.status, OrderStatus::Live);
     assert_eq!(resubmitted.entry.hash, maker_hash);
     assert!(resubmitted.entry.sequence > maker_entry.sequence);
@@ -1737,7 +1763,7 @@ async fn blamed_maker(h: &Harness) -> Result<()> {
     // Funded again, the resubmitted maker takes the reopened bid at the bid's price and the
     // trade confirms.
     move_positions(h, sink, carla, h.yes).await?;
-    let resubmitted = gtc(&client, maker).await?;
+    let resubmitted = resubmit_invalid(h, &client, &h.carla, maker).await?;
     assert_eq!(resubmitted.entry.hash, maker_hash);
     assert_eq!(resubmitted.entry.status, OrderStatus::Matched);
     assert_eq!(resubmitted.entry.reserved, shares(10));

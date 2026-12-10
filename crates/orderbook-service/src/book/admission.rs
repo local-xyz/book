@@ -30,6 +30,7 @@ pub(super) const UNPREPARED: &str =
 const CANCELLED: &str = "order was cancelled";
 /// Public message for an expired hash, which is never accepted again.
 const EXPIRED: &str = "order expired and is never accepted again";
+const UNAUTHORIZED: &str = "order was invalidated; resubmit with the maker's authorization";
 /// Public message for a taker that cannot fund its offer under strict funding.
 const OVERCOMMITTED: &str = "maker balance is committed to resting orders or unresolved trades";
 /// Public message for a taker that cannot fund its offer when only reservations count.
@@ -151,6 +152,8 @@ pub(super) struct TakerFacts<'a> {
     /// The maker named this hash in a signed cancel before the book ever accepted it. Only
     /// read when no row exists.
     pub tombstoned: bool,
+    /// The submission carried the maker's verified authorization.
+    pub authorized: bool,
     /// What the maker has already promised in the asset this order gives: live `remaining`
     /// of its other orders (strict funding) plus the asset reserved by unresolved trades.
     pub committed: U256,
@@ -272,9 +275,14 @@ pub(super) struct Unfilled {
 }
 
 /// Reject a resubmission by the stored order's current status. Only an invalid order may be
-/// resubmitted (its maker may have funded it since); an expired one is refused for good so
-/// that nobody who read it can revive it under a new lifetime.
-pub(super) fn check_resubmission(existing: &StoredOrder, now: u64) -> Result<(), BookError> {
+/// resubmitted (its maker may have funded it since), and only with the maker's
+/// authorization: anyone who read the signed order could otherwise put it back on the book.
+/// An expired one is refused for good so that nobody can revive it under a new lifetime.
+pub(super) fn check_resubmission(
+    existing: &StoredOrder,
+    authorized: bool,
+    now: u64,
+) -> Result<(), BookError> {
     match existing.status_at(now) {
         OrderStatus::Live => {
             Err(BookError::rejected(Rejection::Duplicate, "order is already live"))
@@ -284,7 +292,8 @@ pub(super) fn check_resubmission(existing: &StoredOrder, now: u64) -> Result<(),
         }
         OrderStatus::Cancelled => Err(BookError::rejected(Rejection::Cancelled, CANCELLED)),
         OrderStatus::Expired => Err(BookError::rejected(Rejection::Cancelled, EXPIRED)),
-        OrderStatus::Invalid => Ok(()),
+        OrderStatus::Invalid if authorized => Ok(()),
+        OrderStatus::Invalid => Err(BookError::invalid(UNAUTHORIZED)),
     }
 }
 
@@ -297,10 +306,11 @@ pub(super) fn check_resubmission(existing: &StoredOrder, now: u64) -> Result<(),
 pub(super) fn check_identity(
     existing: Option<&StoredOrder>,
     tombstoned: bool,
+    authorized: bool,
     now: u64,
 ) -> Result<U256, BookError> {
     if let Some(existing) = existing {
-        check_resubmission(existing, now)?;
+        check_resubmission(existing, authorized, now)?;
     }
     if tombstoned {
         return Err(BookError::rejected(Rejection::Cancelled, CANCELLED));
@@ -310,7 +320,7 @@ pub(super) fn check_identity(
 
 /// [`check_identity`] over gathered facts.
 pub(super) fn check_hash(facts: &TakerFacts<'_>, now: u64) -> Result<U256, BookError> {
-    check_identity(facts.existing, facts.tombstoned, now)
+    check_identity(facts.existing, facts.tombstoned, facts.authorized, now)
 }
 
 /// The maker's balance net of everything it has already promised must cover the offer.
@@ -862,7 +872,7 @@ mod tests {
     }
 
     fn facts(existing: Option<&StoredOrder>) -> TakerFacts<'_> {
-        TakerFacts { existing, tombstoned: false, committed: U256::ZERO }
+        TakerFacts { existing, tombstoned: false, authorized: true, committed: U256::ZERO }
     }
 
     #[test]
@@ -977,7 +987,7 @@ mod tests {
         for (status, expected, message) in cases {
             let existing = stored(&order, status, U256::ZERO);
             assert_eq!(
-                rejection(check_resubmission(&existing, NOW)),
+                rejection(check_resubmission(&existing, true, NOW)),
                 (expected, message.to_owned()),
                 "{status:?}"
             );
@@ -987,31 +997,53 @@ mod tests {
         let mut lapsed = stored(&order, OrderStatus::Live, U256::ZERO);
         lapsed.record.expiration = Some(NOW);
         assert_eq!(
-            rejection(check_resubmission(&lapsed, NOW)),
+            rejection(check_resubmission(&lapsed, true, NOW)),
             (Rejection::Cancelled, EXPIRED.to_owned())
         );
-        assert_eq!(rejection(check_resubmission(&lapsed, NOW - 1)).0, Rejection::Duplicate);
+        assert_eq!(rejection(check_resubmission(&lapsed, true, NOW - 1)).0, Rejection::Duplicate);
         let invalid = stored(&order, OrderStatus::Invalid, shares(3));
-        assert!(check_resubmission(&invalid, NOW).is_ok());
+        assert!(check_resubmission(&invalid, true, NOW).is_ok());
         assert_eq!(check_hash(&facts(Some(&invalid)), NOW).unwrap(), shares(3));
+        // Without the maker's authorization an invalid hash stays closed, at entry and under
+        // the lock alike.
+        assert_eq!(
+            rejection(check_resubmission(&invalid, false, NOW)),
+            (Rejection::Invalid, UNAUTHORIZED.to_owned())
+        );
+        let anonymous = TakerFacts { authorized: false, ..facts(Some(&invalid)) };
+        assert_eq!(rejection(check_hash(&anonymous, NOW)).0, Rejection::Invalid);
     }
 
     #[test]
     fn tombstone_refuses_an_unseen_or_invalid_hash_as_cancelled() {
         let order = order(1, 0xA1, Side::Sell, 10, 600_000);
-        let tombstoned = TakerFacts { existing: None, tombstoned: true, committed: U256::ZERO };
+        let tombstoned = TakerFacts {
+            existing: None,
+            tombstoned: true,
+            authorized: true,
+            committed: U256::ZERO,
+        };
         assert_eq!(
             rejection(check_hash(&tombstoned, NOW)),
             (Rejection::Cancelled, CANCELLED.to_owned())
         );
         assert_eq!(check_hash(&facts(None), NOW).unwrap(), U256::ZERO);
         let invalid = stored(&order, OrderStatus::Invalid, U256::ZERO);
-        let revived =
-            TakerFacts { existing: Some(&invalid), tombstoned: true, committed: U256::ZERO };
+        let revived = TakerFacts {
+            existing: Some(&invalid),
+            tombstoned: true,
+            authorized: true,
+            committed: U256::ZERO,
+        };
         assert_eq!(rejection(check_hash(&revived, NOW)).0, Rejection::Cancelled);
         // The stored status wins over a tombstone when both exist.
         let live = stored(&order, OrderStatus::Live, U256::ZERO);
-        let both = TakerFacts { existing: Some(&live), tombstoned: true, committed: U256::ZERO };
+        let both = TakerFacts {
+            existing: Some(&live),
+            tombstoned: true,
+            authorized: true,
+            committed: U256::ZERO,
+        };
         assert_eq!(rejection(check_hash(&both, NOW)).0, Rejection::Duplicate);
         let taker = validated(&order, shares(10), shares(10));
         assert_eq!(
@@ -1064,11 +1096,19 @@ mod tests {
         let order = order(1, 0xA1, Side::Buy, 10, 600_000);
         // Six collateral offered against a balance of ten.
         let taker = validated(&order, order.maker_amount, U256::from(10 * SHARE));
-        let fits =
-            TakerFacts { existing: None, tombstoned: false, committed: U256::from(4 * SHARE) };
+        let fits = TakerFacts {
+            existing: None,
+            tombstoned: false,
+            authorized: true,
+            committed: U256::from(4 * SHARE),
+        };
         assert!(offer(&taker, &fits, 0, &limits(), NOW).is_ok());
-        let short =
-            TakerFacts { existing: None, tombstoned: false, committed: U256::from(4 * SHARE + 1) };
+        let short = TakerFacts {
+            existing: None,
+            tombstoned: false,
+            authorized: true,
+            committed: U256::from(4 * SHARE + 1),
+        };
         assert_eq!(
             rejection(offer(&taker, &short, 0, &limits(), NOW)),
             (Rejection::Unfunded, OVERCOMMITTED.to_owned())
@@ -1079,7 +1119,12 @@ mod tests {
             (Rejection::Unfunded, RESERVED.to_owned())
         );
         // Commitment above the balance saturates to zero room instead of wrapping.
-        let swamped = TakerFacts { existing: None, tombstoned: false, committed: U256::MAX };
+        let swamped = TakerFacts {
+            existing: None,
+            tombstoned: false,
+            authorized: true,
+            committed: U256::MAX,
+        };
         assert_eq!(rejection(offer(&taker, &swamped, 0, &limits(), NOW)).0, Rejection::Unfunded);
         assert!(check_funding(&taker, U256::ZERO, collateral(10 * SHARE), true).is_ok());
         assert!(check_funding(&taker, U256::ZERO, collateral(10 * SHARE + 1), true).is_err());
@@ -1509,18 +1554,28 @@ mod tests {
             rejection(recheck(&taker, before, &facts(Some(&slacked)), None, &limits(), NOW)),
             (Rejection::Unfillable, "order reservations changed; retry".to_owned())
         );
-        assert_eq!(check_identity(Some(&slacked), false, NOW).unwrap(), U256::from(SHARE));
+        assert_eq!(check_identity(Some(&slacked), false, true, NOW).unwrap(), U256::from(SHARE));
         let now_live = stored(&order, OrderStatus::Live, U256::ZERO);
         assert_eq!(
             rejection(recheck(&taker, before, &facts(Some(&now_live)), None, &limits(), NOW)).0,
             Rejection::Duplicate
         );
-        let tombstoned = TakerFacts { existing: None, tombstoned: true, committed: U256::ZERO };
+        let tombstoned = TakerFacts {
+            existing: None,
+            tombstoned: true,
+            authorized: true,
+            committed: U256::ZERO,
+        };
         assert_eq!(
             rejection(recheck(&taker, before, &tombstoned, None, &limits(), NOW)).0,
             Rejection::Cancelled
         );
-        let committed = TakerFacts { existing: None, tombstoned: false, committed: U256::from(1) };
+        let committed = TakerFacts {
+            existing: None,
+            tombstoned: false,
+            authorized: true,
+            committed: U256::from(1),
+        };
         assert_eq!(
             rejection(recheck(&taker, before, &committed, None, &limits(), NOW)),
             (Rejection::Unfunded, OVERCOMMITTED.to_owned())

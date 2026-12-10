@@ -194,6 +194,7 @@ struct Admitted<'a> {
     offer: Offer,
     accepted: Accepted,
     stale: &'a Stale,
+    authorized: bool,
     now: u64,
 }
 
@@ -492,7 +493,7 @@ impl BookService {
         }
         self.bounded(&self.state.submit_slots, async {
             let state = &*self.state;
-            self.viewer(parameters.authorization.as_ref()).await?;
+            let authorized = self.viewer(parameters.authorization.as_ref()).await?.is_some();
             let limits = self.limits();
             // ---- facts at a pinned block (I/O) ----
             let existing = state.storage.get(id).await?;
@@ -502,7 +503,7 @@ impl BookService {
             };
             // Status and tombstone are reported before validation: a known hash with other
             // signature bytes is still that order. The offer repeats this at the pinned clock.
-            admission::check_identity(existing.as_ref(), tombstoned, entry)?;
+            admission::check_identity(existing.as_ref(), tombstoned, authorized, entry)?;
             let block = self.snapshot().await?;
             let context =
                 state.exchange.block_context(state.chain_id, block, order.token_id).await?;
@@ -537,7 +538,8 @@ impl BookService {
                 .committed_asset(key.0, key.1, key.2, now, limits.strict_funding)
                 .await?;
             // ---- decide (pure) ----
-            let facts = TakerFacts { existing: existing.as_ref(), tombstoned, committed };
+            let facts =
+                TakerFacts { existing: existing.as_ref(), tombstoned, authorized, committed };
             let offer = admission::offer(&taker, &facts, live.len(), &limits, now)?;
             let planned = self
                 .plan_match(
@@ -571,6 +573,7 @@ impl BookService {
                         offer,
                         accepted,
                         stale: &stale,
+                        authorized,
                         now,
                     })
                     .await
@@ -715,6 +718,7 @@ impl BookService {
             offer,
             accepted,
             stale,
+            authorized,
             now,
         } = admitted;
         let Accepted { plan, makers, remainder, unfilled } = accepted;
@@ -764,7 +768,7 @@ impl BookService {
             Some(_) => Some(guard.unmined_count().await?),
             None => None,
         };
-        let locked = TakerFacts { existing: existing.as_ref(), tombstoned, committed };
+        let locked = TakerFacts { existing: existing.as_ref(), tombstoned, authorized, committed };
         admission::recheck(taker, offer, &locked, unmined, &limits, now).inspect_err(|error| {
             tracing::debug!(%error, %committed, ?unmined, "Admission re-check failed under the lock");
         })?;
