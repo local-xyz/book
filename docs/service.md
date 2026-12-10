@@ -236,9 +236,11 @@ An `authorization` is `{ maker, signature, signatureType, timestamp }` over
 `Authorize`. It is valid while `timestamp` is within 60 seconds of the server
 clock, either side, and the signature verifies for `maker` at the latest block.
 A stale or unverifiable authorization is refused as `-32602` `invalid`, not
-ignored. On `submitOrder` it must name the order's maker; the service does not
-require it there, including to resubmit an `invalid` order (the TypeScript
-operator does).
+ignored. On `submitOrder` it must name the order's maker. It is optional there,
+except to resubmit a hash the book closed as `invalid`: without it that is
+refused as `-32602` `invalid` ("order was invalidated; resubmit with the maker's
+authorization"), so nobody who read the signed order can put it back on the
+book.
 
 ### Capabilities and health
 
@@ -260,7 +262,7 @@ operator does).
   orders per condition (`--max-live-orders`), not per maker.
 - `operators`: the operator address, which settles every trade.
 - `pools`: one `{ address, conditionId, settler }` per configured backstop
-  pool, sorted by condition. Empty when the backstop is disabled.
+  pool, sorted by pool address. Empty when the backstop is disabled.
 
 `orderbook_health` is read at the latest block. Its fields:
 
@@ -315,9 +317,9 @@ The ledger's finer settlement state maps onto the wire like this:
   included, which may be an older one.
 - The commit time, the attempt count, and the envelope history stay in the
   ledger and the logs; they are not on the wire.
-- `getTrades` filters by `status` (on the wire value) and by `id`. Ids are
-  derived, not stored, so an `id` lookup walks the other filters' matches in
-  page order and stops at the first match.
+- `getTrades` filters by `status` (on the wire value) and by `id`. The id is
+  stored with the settlement and indexed, so an `id` lookup is one index probe
+  combined with the other filters.
 
 ### Candles
 
@@ -353,7 +355,7 @@ once `limit` candles are complete.
 | `-32003` | `unfillable` | The Exchange rejects the only available match (the message names the decoded Exchange error, for example `: NotCrossing`), or the liquidity changed between planning and commit. Resubmit. |
 | `-32003` | `unprepared` | The combinatorial condition has not been prepared on chain. Call `CombinatorialModule.prepareCondition` and resubmit. |
 | `-32015` | `failed` | Defined by the protocol. Not produced by this service. |
-| `-32005` | `limited` | Defined by the protocol (rate limits). Not produced by this service. |
+| `-32005` | `limited` | Defined by the protocol: the maker holds as many live orders as the operator allows. Not produced by this service, which caps live orders per condition instead (`invalid`, "condition has reached its live order limit"). |
 | `-32001` | none | No accepted order has this hash. |
 | `-32005` | none | No book request, read, or matching capacity. |
 | `-32000` | none | Shutting down, the request deadline passed, or the Exchange is paused. The order was not accepted unless `getOrder` lists it. |
@@ -385,7 +387,8 @@ still owed, and a whole `fok` or `fak` reads `matched`, never `cancelled`, with
 `remaining` `0` and `reserved` what the trade spends. A sell's unsold shares are
 its remainder as they are; it never has slack. `postOnly` rejects a `gtc` or
 `gtd` order that would cross. An
-`invalid` order may be resubmitted once its maker has funded it; an `expired`
+`invalid` order may be resubmitted with its maker's `authorization` once the
+maker has funded it; an `expired`
 order is refused for good (`cancelled`, "order expired and is never accepted
 again") so that nobody who read it can revive it under a new lifetime.
 
@@ -645,3 +648,12 @@ reservation rows and so releases its slack; a confirmed one adds it to
 `slack_amount`; a resubmission that reopens an `expired` or `invalid` row resets
 `slack_amount` with `settled_amount`. Older processes read the new columns as
 absent and so count slack as remaining until they are upgraded.
+
+Migration `0008` adds `settlements.trade_id`, the public trade id
+(`keccak256(abi.encode(takerHash, makerHashes, makerFillAmounts, sequence))`),
+with a unique index per chain and Exchange that serves `getTrades { id }`. The
+column is nullable only for rows that predate it: PostgreSQL has no keccak256,
+so the service fills those from their stored records when it connects, right
+after migrating and before it serves a request. Every settlement written since
+carries its id from insertion. Older processes write settlements without an id;
+upgrade every process before relying on id lookups.
