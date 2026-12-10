@@ -237,6 +237,8 @@ pub struct TradeFilter {
     pub condition: Option<ConditionId>,
     /// Only settlements that include this order hash.
     pub hash: Option<B256>,
+    /// Only the settlement with this public trade id.
+    pub id: Option<B256>,
     /// Only settlements in one of these states.
     pub statuses: Option<&'static [SettlementStatus]>,
 }

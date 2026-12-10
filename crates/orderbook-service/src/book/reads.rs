@@ -180,8 +180,7 @@ impl BookService {
     }
 
     /// List settlements by party, condition, order, status, and trade id with an exclusive
-    /// sequence cursor. Trade ids are derived, not stored, so an `id` lookup walks the other
-    /// filters' matches in page order and stops at the first with that id.
+    /// sequence cursor.
     #[tracing::instrument(
         skip_all,
         fields(
@@ -201,24 +200,11 @@ impl BookService {
             account: parameters.account,
             condition: parameters.condition_id,
             hash: parameters.hash,
+            id: parameters.id,
             statuses: parameters.status.map(settlement_statuses),
         };
         self.bounded(&self.state.read_slots, async {
-            let storage = &self.state.storage;
-            let Some(id) = parameters.id else {
-                return Ok(storage.list_settlements(&filter, &page).await?);
-            };
-            let mut found = None;
-            storage
-                .scan_settlements(&filter, &page, |record| {
-                    if record.trade_id() != id {
-                        return true;
-                    }
-                    found = Some(record);
-                    false
-                })
-                .await?;
-            Ok(found.into_iter().collect())
+            Ok(self.state.storage.list_settlements(&filter, &page).await?)
         })
         .await
     }

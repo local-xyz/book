@@ -542,32 +542,40 @@ impl OrderBookStorage {
         rows.into_iter().map(decode).collect()
     }
 
-    /// Visit the settlements `filter` and the cursor of `page` select, in `page` order,
-    /// until `visit` returns `false`. `page.limit` is ignored: rows are streamed, so the
-    /// walk stops reading as soon as `visit` is satisfied.
-    pub async fn scan_settlements(
-        &self,
-        filter: &TradeFilter,
-        page: &Page,
-        mut visit: impl FnMut(SettlementRecord) -> bool + Send,
-    ) -> Result<(), StorageError> {
-        let mut query = self.settlements_where(filter);
-        if let Some(index) = page.index {
-            query.push(if page.ascending { " AND s.sequence > " } else { " AND s.sequence < " });
-            query.push_bind(index);
-        }
-        query.push(if page.ascending {
-            " ORDER BY s.sequence ASC"
-        } else {
-            " ORDER BY s.sequence DESC"
-        });
-        let mut rows = query.build().fetch(&self.pool);
-        while let Some(row) = rows.try_next().await? {
-            if !visit(decode(row)?) {
-                break;
+    /// Fill `trade_id` on rows written before migration 0008, in sequence batches. Each
+    /// row's id is a pure function of its stored plan and sequence, so concurrent
+    /// instances backfilling the same rows write the same values.
+    pub(super) async fn backfill_trade_ids(&self) -> Result<u64, StorageError> {
+        const BATCH: i64 = 500;
+        let mut filled = 0;
+        loop {
+            let rows = sqlx::query(&format!(
+                "SELECT {SETTLEMENT_COLUMNS} FROM settlements s WHERE s.trade_id IS NULL \
+                 ORDER BY s.sequence LIMIT $1"
+            ))
+            .bind(BATCH)
+            .fetch_all(&self.pool)
+            .await?;
+            if rows.is_empty() {
+                return Ok(filled);
             }
+            let (sequences, ids): (Vec<i64>, Vec<Vec<u8>>) = rows
+                .into_iter()
+                .map(|row| decode(row).map(|record| (record.sequence, record.trade_id().to_vec())))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .unzip();
+            filled += sqlx::query(
+                "UPDATE settlements s SET trade_id = v.trade_id \
+                 FROM UNNEST($1::BIGINT[], $2::BYTEA[]) AS v(sequence, trade_id) \
+                 WHERE s.sequence = v.sequence AND s.trade_id IS NULL",
+            )
+            .bind(&sequences)
+            .bind(&ids)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         }
-        Ok(())
     }
 
     /// Visit the confirmed settlements of `condition` that confirmed before `until` (Unix
@@ -629,6 +637,9 @@ impl OrderBookStorage {
                 .push(" AND EXISTS (SELECT 1 FROM settlement_parties p WHERE p.settlement_id = s.sequence AND p.order_hash = ")
                 .push_bind(hash.to_vec())
                 .push(")");
+        }
+        if let Some(id) = filter.id {
+            query.push(" AND s.trade_id = ").push_bind(id.to_vec());
         }
         if let Some(statuses) = filter.statuses {
             query
@@ -1263,11 +1274,16 @@ impl SettlementGuard {
             raw_transaction: input.raw_transaction,
         };
         let condition = record.condition();
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO settlements (chain_id, exchange, operator, transaction_hash, taker_order_hash, \
-             status, record, raw_transaction, nonce, condition_id) \
-             VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9) RETURNING sequence",
+        // The trade id commits to the sequence, so take it before the insert.
+        let id: i64 =
+            sqlx::query_scalar("SELECT nextval('events_seq')").fetch_one(&mut *self.tx).await?;
+        record.sequence = id;
+        sqlx::query(
+            "INSERT INTO settlements (sequence, chain_id, exchange, operator, transaction_hash, \
+             taker_order_hash, status, record, raw_transaction, nonce, condition_id, trade_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9, $10, $11)",
         )
+        .bind(id)
         .bind(&self.chain_id)
         .bind(self.exchange.as_slice())
         .bind(self.operator.as_slice())
@@ -1280,9 +1296,9 @@ impl SettlementGuard {
                 .map_err(|_| SettlementConflict::Internal("nonce exceeds bigint"))?,
         )
         .bind(condition.0.as_slice())
-        .fetch_one(&mut *self.tx)
+        .bind(record.trade_id().as_slice())
+        .execute(&mut *self.tx)
         .await?;
-        record.sequence = id;
         insert_envelope(
             &mut self.tx,
             id,

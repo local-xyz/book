@@ -920,7 +920,103 @@ async fn listings_paginate_and_filter() -> Result<()> {
         1
     );
     assert_eq!(storage.unresolved_settlements().await?.len(), 2);
+    // Trade ids are written with the row and select exactly that settlement, alone or
+    // with other predicates.
+    for trade in &trades {
+        assert_eq!(by_trade_id(&storage, trade.trade_id()).await?, vec![trade.sequence]);
+    }
+    assert!(by_trade_id(&storage, B256::repeat_byte(0x77)).await?.is_empty());
+    let other_condition =
+        TradeFilter { id: Some(trades[0].trade_id()), condition: Some(b), ..Default::default() };
+    assert!(storage.list_settlements(&other_condition, &page).await?.is_empty());
     assert_eq!(get(&storage, &bob_sell).await?.pending_amount, shares(2));
+    Ok(())
+}
+
+/// Sequences of the settlements whose public trade id is `id`.
+async fn by_trade_id(storage: &OrderBookStorage, id: B256) -> Result<Vec<i64>> {
+    let page = Page { index: None, limit: 10, ascending: true };
+    let found = storage
+        .list_settlements(&TradeFilter { id: Some(id), ..Default::default() }, &page)
+        .await?;
+    Ok(found.iter().map(|record| record.sequence).collect())
+}
+
+async fn trade_id_column(inspect: &sqlx::PgPool, sequence: i64) -> Result<Option<Vec<u8>>> {
+    Ok(sqlx::query_scalar("SELECT trade_id FROM orderbook.settlements WHERE sequence = $1")
+        .bind(sequence)
+        .fetch_one(inspect)
+        .await?)
+}
+
+/// A database at migration 7 holding settlements upgrades through 0008: the column and its
+/// unique index are added, connect fills every existing row's id, and lookups use it.
+#[tokio::test]
+#[ignore = "requires ORDERBOOK_TEST_DATABASE_URL"]
+async fn migration_backfills_trade_ids() -> Result<()> {
+    let (_lock, storage, inspect) = fresh().await?;
+    let market = condition(0x7B);
+    let seller = insert(
+        &storage,
+        record(signed(BOB, market, Side::Sell, 3, 1), NOW, None),
+        OrderStatus::Live,
+    )
+    .await?;
+    let mut trades = Vec::new();
+    for salt in 0..3u64 {
+        let buyer = insert(
+            &storage,
+            record(signed(ALICE, market, Side::Buy, 1, 10 + salt), NOW, None),
+            OrderStatus::Live,
+        )
+        .await?;
+        let trade = persist(
+            &storage,
+            settlement(
+                plan(&seller, shares(1), &[(&buyer, shares(1))]),
+                0x40 + salt as u8,
+                salt,
+                &[(&seller, shares(1)), (&buyer, shares(1))],
+            ),
+        )
+        .await?;
+        storage
+            .mark_mined(
+                trade.transaction_hash,
+                MinedReceipt { success: true, block_number: 1, block_hash: B256::ZERO },
+            )
+            .await?;
+        trades.push(trade);
+    }
+    drop(storage);
+    // Return the schema to migration 7 with its rows intact.
+    for statement in [
+        "DROP INDEX orderbook.settlements_trade_id",
+        "ALTER TABLE orderbook.settlements DROP COLUMN trade_id",
+        "DELETE FROM orderbook._sqlx_migrations WHERE version = 8",
+    ] {
+        sqlx::query(statement).execute(&inspect).await?;
+    }
+
+    let storage = OrderBookStorage::connect(&database_url(), CHAIN, EXCHANGE, 2).await?;
+    let unique: bool = sqlx::query_scalar(
+        "SELECT indisunique FROM pg_index WHERE indexrelid = 'orderbook.settlements_trade_id'::regclass",
+    )
+    .fetch_one(&inspect)
+    .await?;
+    assert!(unique);
+    for trade in &trades {
+        assert_eq!(
+            trade_id_column(&inspect, trade.sequence).await?,
+            Some(trade.trade_id().to_vec())
+        );
+        assert_eq!(by_trade_id(&storage, trade.trade_id()).await?, vec![trade.sequence]);
+    }
+    let missing: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM orderbook.settlements WHERE trade_id IS NULL")
+            .fetch_one(&inspect)
+            .await?;
+    assert_eq!(missing, 0);
     Ok(())
 }
 
@@ -1983,6 +2079,9 @@ async fn migration_backfills_legacy_rows() -> Result<()> {
     assert_eq!(record.plan.makers[0].maker, Address::ZERO);
     assert_eq!(record.raw_transaction, raw);
     assert_eq!(storage.unresolved_settlements().await?.len(), 1);
+    // 0008: connect backfilled the legacy row's trade id from its record.
+    assert_eq!(trade_id_column(&inspect, id).await?, Some(record.trade_id().to_vec()));
+    assert_eq!(by_trade_id(&storage, record.trade_id()).await?, vec![id]);
     {
         let mut guard = storage.begin(OPERATOR).await?;
         assert_eq!(guard.max_unresolved_nonce().await?, Some(7));

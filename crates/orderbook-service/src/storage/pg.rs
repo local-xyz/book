@@ -69,7 +69,12 @@ impl OrderBookStorage {
             .connect_with(options.options([("search_path", "orderbook")]))
             .await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool, chain_id: chain_id.to_string(), exchange, max_unmined: 1 })
+        let storage = Self { pool, chain_id: chain_id.to_string(), exchange, max_unmined: 1 };
+        let filled = storage.backfill_trade_ids().await?;
+        if filled > 0 {
+            tracing::info!(filled, "backfilled settlement trade ids");
+        }
+        Ok(storage)
     }
 
     /// Allow up to `max_unmined` unmined settlements per operator on the chain when
