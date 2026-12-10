@@ -12,9 +12,9 @@ use crate::{
         CancelOrdersParameters, CancelOrdersResponse, CancelResponse, EntryOrder,
         GetBookParameters, GetBookResponse, GetCandlesParameters, GetCandlesResponse,
         GetCapabilitiesResponse, GetOrderParameters, GetOrderResponse, GetOrdersParameters,
-        GetOrdersResponse, GetTradesParameters, GetTradesResponse, Health, MakerParty,
-        NotCancelled, OrderEntry, SubmitOrderParameters, SubmitOrderResponse, Trade, TradeParty,
-        TradeSettlement, TradeStatus,
+        GetOrdersResponse, GetSummariesParameters, GetSummariesResponse, GetTradesParameters,
+        GetTradesResponse, Health, MakerParty, NotCancelled, OrderEntry, SubmitOrderParameters,
+        SubmitOrderResponse, Trade, TradeParty, TradeSettlement, TradeStatus,
     },
 };
 
@@ -53,6 +53,15 @@ pub trait OrderBookApi {
     /// Read candles over a condition's confirmed trades, oldest first.
     #[method(name = "getCandles")]
     async fn get_candles(&self, parameters: GetCandlesParameters) -> RpcResult<GetCandlesResponse>;
+
+    /// Read per-condition market summaries on the YES axis over the trailing 24h window:
+    /// best folded quotes, the last and window-opening trade prices, taker volume, and
+    /// hourly closes. One request answers a whole catalogue view.
+    #[method(name = "getSummaries")]
+    async fn get_summaries(
+        &self,
+        parameters: GetSummariesParameters,
+    ) -> RpcResult<GetSummariesResponse>;
 
     /// Cancel named orders with a maker-signed request.
     #[method(name = "cancelOrders")]
@@ -137,6 +146,13 @@ impl OrderBookApiServer for OrderBookRpc {
 
     async fn get_candles(&self, parameters: GetCandlesParameters) -> RpcResult<GetCandlesResponse> {
         Ok(self.book.candles(parameters).await?)
+    }
+
+    async fn get_summaries(
+        &self,
+        parameters: GetSummariesParameters,
+    ) -> RpcResult<GetSummariesResponse> {
+        Ok(self.book.summaries(parameters).await?)
     }
 
     async fn cancel_orders(

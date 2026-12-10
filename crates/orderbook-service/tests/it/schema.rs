@@ -6,13 +6,14 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 /// Every method of the protocol, by its unprefixed name.
-const METHODS: [&str; 11] = [
+const METHODS: [&str; 12] = [
     "submitOrder",
     "getOrder",
     "getOrders",
     "getTrades",
     "getBook",
     "getCandles",
+    "getSummaries",
     "cancelOrders",
     "cancelMarket",
     "cancelAll",
@@ -94,6 +95,12 @@ impl OrderBookApiServer for FixtureApi {
     }
     async fn get_candles(&self, parameters: GetCandlesParameters) -> RpcResult<GetCandlesResponse> {
         self.reply("getCandles", parameters)
+    }
+    async fn get_summaries(
+        &self,
+        parameters: GetSummariesParameters,
+    ) -> RpcResult<GetSummariesResponse> {
+        self.reply("getSummaries", parameters)
     }
     async fn cancel_orders(
         &self,

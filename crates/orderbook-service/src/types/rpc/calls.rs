@@ -247,6 +247,63 @@ pub struct GetCandlesParameters {
 /// interval without a confirmed trade has no candle.
 pub type GetCandlesResponse = Vec<Candle>;
 
+/// Seconds the trailing window of a [`Summary`] spans.
+pub const SUMMARY_WINDOW: u64 = 86_400;
+
+/// Request parameters for `orderbook_getSummaries`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSummariesParameters {
+    /// Conditions to summarize; absent means every condition with a live order or a trade
+    /// inside the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_ids: Option<Vec<ConditionId>>,
+}
+
+/// One condition's market at a glance, on the YES axis so a catalogue row renders without
+/// further reads: quotes fold the complementary outcome the way the engine matches it (a NO
+/// bid at `p` takes the YES side at `SHARE - p`), trade prices are the candles' YES prices,
+/// and the window is the trailing [`SUMMARY_WINDOW`] seconds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Summary {
+    /// Best ask on the YES axis: the lowest of the YES asks and the NO bids' complements;
+    /// absent with nothing live to take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<U256>,
+    /// Best bid on the YES axis: the highest of the YES bids and the NO asks' complements;
+    /// absent with nothing live to hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bid: Option<U256>,
+    /// Condition the summary describes.
+    pub condition_id: ConditionId,
+    /// YES price of the latest confirmed trade; absent for a condition that never traded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<U256>,
+    /// YES price when the window opened: the latest trade confirmed at or before it; absent
+    /// when none. The 24h change is `last - previous`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<U256>,
+    /// Closes of the `1h` candles inside the window, oldest first; a quiet hour has no entry.
+    pub trend: Vec<U256>,
+    /// Collateral the takers paid or received inside the window, in collateral base units.
+    pub volume24h: U256,
+}
+
+/// Response for `orderbook_getSummaries`: one [`Summary`] per condition, in
+/// `conditionIds` order when given, else by condition id; a named condition the book never
+/// saw yields a quiet summary.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSummariesResponse {
+    /// Last assigned event sequence when the summaries were read.
+    pub sequence: u64,
+    /// One summary per condition.
+    pub summaries: Vec<Summary>,
+    /// When the summaries were read; the window is the [`SUMMARY_WINDOW`] seconds before it.
+    pub timestamp: u64,
+}
+
 /// Request parameters for `orderbook_getBook`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -9,7 +9,7 @@ use book_types::SHARE;
 use super::{
     BookError, BookService,
     candles::{Candles, Fill},
-    page,
+    page, summaries,
 };
 use crate::{
     cancel::{CancelError, CancelRequest},
@@ -18,9 +18,10 @@ use crate::{
     storage::{SettlementRecord, TradeFilter},
     types::rpc::{
         Authorization, Candle, Capabilities, CapabilitiesPool, GetCandlesParameters,
-        GetCapabilitiesResponse, GetTradesParameters, Health, HealthAccount, HealthBackstop,
-        HealthBackstopPermits, HealthDiagnostics, HealthPool, HealthSettlements, Limits, MAX_LIMIT,
-        MAX_TIMESTAMP_LEAD,
+        GetCapabilitiesResponse, GetSummariesParameters, GetSummariesResponse, GetTradesParameters,
+        Health, HealthAccount, HealthBackstop, HealthBackstopPermits, HealthDiagnostics,
+        HealthPool, HealthSettlements, Limits, MAX_LIMIT, MAX_TIMESTAMP_LEAD, SUMMARY_WINDOW,
+        Summary,
     },
 };
 
@@ -175,6 +176,62 @@ impl BookService {
                 })
                 .await?;
             Ok(candles.finish())
+        })
+        .await
+    }
+
+    /// Per-condition summaries on the YES axis over the trailing [`SUMMARY_WINDOW`]: the
+    /// best folded quotes over live orders, and the last price, window-opening price, taker
+    /// volume, and hourly trend over confirmed trades, each condition's walk stopping at the
+    /// first trade at or before the window (see [`super::summaries`]). Named conditions
+    /// answer in their given order, a quiet summary for one the book never saw; otherwise
+    /// every condition with a live order or a trade inside the window answers, by condition
+    /// id.
+    #[tracing::instrument(skip_all, fields(conditions = ?parameters.condition_ids.as_ref().map(Vec::len)))]
+    pub(crate) async fn summaries(
+        &self,
+        parameters: GetSummariesParameters,
+    ) -> Result<GetSummariesResponse, BookError> {
+        if parameters.condition_ids.as_ref().is_some_and(|ids| ids.len() as u64 > MAX_LIMIT) {
+            return Err(BookError::invalid(format!(
+                "conditionIds must name at most {MAX_LIMIT} conditions"
+            )));
+        }
+        self.bounded(&self.state.read_slots, async {
+            let now = Self::now();
+            let cutoff = now.saturating_sub(SUMMARY_WINDOW);
+            let conditions = match parameters.condition_ids {
+                Some(conditions) => conditions,
+                None => self.state.storage.active_conditions(now, cutoff).await?,
+            };
+            let sequence = self.state.storage.last_sequence().await?;
+            let mut response = Vec::with_capacity(conditions.len());
+            for condition in conditions {
+                let orders = self
+                    .state
+                    .storage
+                    .live_orders(condition, now, self.state.quotes.max_live_orders() + 1)
+                    .await?;
+                let (bid, ask) = summaries::quotes(&orders);
+                let mut trades = summaries::Trades::new(cutoff);
+                self.state
+                    .storage
+                    .scan_confirmed(condition, None, |timestamp, record| {
+                        trades.push(Fill::from_record(timestamp, &record))
+                    })
+                    .await?;
+                let trades = trades.finish();
+                response.push(Summary {
+                    ask,
+                    bid,
+                    condition_id: condition,
+                    last: trades.last,
+                    previous: trades.previous,
+                    trend: trades.trend,
+                    volume24h: trades.volume,
+                });
+            }
+            Ok(GetSummariesResponse { sequence, summaries: response, timestamp: now })
         })
         .await
     }

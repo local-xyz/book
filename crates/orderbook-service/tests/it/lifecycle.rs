@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use alloy::{
     consensus::Transaction,
-    primitives::{Address, B256, Bytes, U256},
+    primitives::{Address, B256, Bytes, FixedBytes, U256},
     providers::{Provider, ext::AnvilApi},
     rpc::types::{TransactionRequest, anvil::ReorgOptions},
     signers::{SignerSync, local::PrivateKeySigner},
@@ -24,10 +24,10 @@ use book_service::{
     types::rpc::{
         Authorization, CancelAll, CancelAllParameters, CancelMarket, CancelMarketParameters,
         CancelOrders, CancelOrdersParameters, Candle, GetBookParameters, GetCandlesParameters,
-        GetOrderParameters, GetOrdersParameters, GetTradesParameters, HealthAccount, Interval,
-        NotCancelledReason, OrderStatus, OrderType, PageParameters, PriceLevel, Rejection,
-        SortDirection, SubmitOrderParameters, SubmitOrderResponse, Trade, TradeSettlement,
-        TradeStatus,
+        GetOrderParameters, GetOrdersParameters, GetSummariesParameters, GetTradesParameters,
+        HealthAccount, Interval, NotCancelledReason, OrderStatus, OrderType, PageParameters,
+        PriceLevel, Rejection, SortDirection, SubmitOrderParameters, SubmitOrderResponse, Summary,
+        Trade, TradeSettlement, TradeStatus,
     },
 };
 use book_types::{ConditionId, MatchKind, SHARE, SignatureType, SignedOrder};
@@ -454,6 +454,93 @@ async fn resting_match(h: &Harness) -> Result<()> {
     assert_ne!(second.trades[0].id, trade.id);
     assert!(second.trades[0].sequence > confirmed.sequence);
     assert_eq!(all_trades(&client).await?.len(), 2);
+    service.stop().await?;
+    Ok(())
+}
+
+/// `getSummaries` answers a catalogue view in one request: YES-axis quotes folding the NO
+/// book at the complement, the last confirmed price, the window's taker volume, and the
+/// hourly trend. Named conditions answer in order, a quiet summary for one the book never
+/// saw; unnamed discovery covers conditions with a live order or a trade in the window.
+#[tokio::test]
+#[ignore = "requires forge, anvil, pinned contract submodules, and ORDERBOOK_TEST_DATABASE_URL"]
+async fn summaries_report_quotes_and_the_trailing_day() -> Result<()> {
+    let harness = Harness::new("summaries").await?;
+    let result = summaries(&harness).await;
+    harness.finish().await?;
+    result
+}
+
+async fn summaries(h: &Harness) -> Result<()> {
+    let (service, client) = h.start().await?;
+    let all = |condition_ids| client.get_summaries(GetSummariesParameters { condition_ids });
+    assert_eq!(all(None).await?.summaries, [], "nothing live and nothing traded");
+
+    // Resting depth: a YES bid at 0.49, and a NO bid at 0.35 whose complement is the best
+    // YES ask (0.65). A YES ask at 0.60 rests until a taker crosses it.
+    let yes_bid = gtc(&client, h.buy(&h.carla, h.yes, 10, 490_000)?).await?;
+    assert_eq!(yes_bid.entry.status, OrderStatus::Live);
+    let no_bid = gtc(&client, h.buy(&h.bob, h.no, 10, 350_000)?).await?;
+    assert_eq!(no_bid.entry.status, OrderStatus::Live);
+    let quoted = all(None).await?;
+    assert_eq!(quoted.summaries.len(), 1);
+    assert_eq!(
+        quoted.summaries[0],
+        Summary {
+            ask: Some(U256::from(650_000)),
+            bid: Some(U256::from(490_000)),
+            condition_id: h.condition,
+            last: None,
+            previous: None,
+            trend: Vec::new(),
+            volume24h: U256::ZERO,
+        },
+        "quotes fold the NO bid to the YES axis before any trade"
+    );
+
+    // Bob takes a fresh YES ask at 0.60 and the settlement confirms: 6 collateral moved.
+    let ask = gtc(&client, h.sell(&h.carla, h.yes, 10, 600_000)?).await?;
+    assert_eq!(ask.entry.status, OrderStatus::Live);
+    let taken = gtc(&client, h.buy(&h.bob, h.yes, 10, 600_000)?).await?;
+    assert_eq!(taken.trades.len(), 1);
+    let transaction_hash = h.settled(&taken.trades[0]).await?.transaction_hash;
+    h.finalize_transaction(transaction_hash).await?;
+    let confirmed = h.await_trade(&client, transaction_hash, SettlementStatus::Confirmed).await?;
+    let confirmed_at = confirmed.confirmed_at.context("confirmed trades record their time")?;
+
+    let traded = all(None).await?;
+    assert!(traded.timestamp >= confirmed_at);
+    assert_eq!(
+        traded.summaries,
+        [Summary {
+            ask: Some(U256::from(650_000)),
+            bid: Some(U256::from(490_000)),
+            condition_id: h.condition,
+            last: Some(U256::from(600_000)),
+            previous: None,
+            trend: vec![U256::from(600_000)],
+            volume24h: U256::from(6_000_000),
+        }],
+        "the confirmed trade sets last, the volume, and one hourly close"
+    );
+
+    // Named conditions answer in their order; one the book never saw is quiet.
+    let unknown = ConditionId(FixedBytes::repeat_byte(0x77));
+    let named = all(Some(vec![unknown, h.condition])).await?;
+    assert_eq!(named.summaries.len(), 2);
+    assert_eq!(
+        named.summaries[0],
+        Summary {
+            ask: None,
+            bid: None,
+            condition_id: unknown,
+            last: None,
+            previous: None,
+            trend: Vec::new(),
+            volume24h: U256::ZERO,
+        }
+    );
+    assert_eq!(named.summaries[1], traded.summaries[0]);
     service.stop().await?;
     Ok(())
 }

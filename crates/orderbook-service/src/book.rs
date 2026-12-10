@@ -34,6 +34,7 @@ use settlement::RecoveryStats;
 pub(crate) use settlement::RecoveryTask;
 mod candles;
 mod reads;
+mod summaries;
 
 use crate::{
     Config, QuoteError, QuoteService,

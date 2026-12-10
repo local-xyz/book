@@ -7,7 +7,7 @@ use alloy::{
     eips::Decodable2718,
     sol_types::SolValue,
 };
-use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
+use alloy_primitives::{Address, B256, Bytes, FixedBytes, U256, keccak256};
 use book_types::{ConditionId, Plan};
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -611,6 +611,40 @@ impl OrderBookStorage {
             }
         }
         Ok(())
+    }
+
+    /// Conditions a summary covers when none are named: those with a live order not expired
+    /// at `now` or a settlement confirmed after `cutoff` (Unix seconds, exclusive), ordered
+    /// by condition id.
+    pub async fn active_conditions(
+        &self,
+        now: u64,
+        cutoff: u64,
+    ) -> Result<Vec<ConditionId>, StorageError> {
+        let rows: Vec<Vec<u8>> = sqlx::query_scalar(&format!(
+            "SELECT condition_id FROM (\
+                 SELECT o.condition_id FROM orders o \
+                 WHERE o.chain_id=$1 AND o.exchange=$2 AND o.status='live' \
+                   AND (o.expiration IS NULL OR o.expiration > $3) \
+                 UNION \
+                 SELECT s.condition_id FROM settlements s \
+                 WHERE s.chain_id=$1 AND s.exchange=$2 AND s.status='confirmed' \
+                   AND {CONFIRMED_AT} > $4\
+             ) c ORDER BY condition_id"
+        ))
+        .bind(&self.chain_id)
+        .bind(self.exchange.to_vec())
+        .bind(clock(now))
+        .bind(clock(cutoff))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|bytes| {
+                (bytes.len() == 31)
+                    .then(|| ConditionId(FixedBytes::from_slice(&bytes)))
+                    .ok_or_else(|| decode_error("stored condition_id is not 31 bytes"))
+            })
+            .collect()
     }
 
     /// `SELECT` of this chain and Exchange's settlements (aliased `s`) narrowed by `filter`;

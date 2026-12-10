@@ -37,7 +37,7 @@ impl Fill {
 
     /// YES price per share in six-decimal units, rounded to the nearest unit; `None` when
     /// no shares moved.
-    fn price(&self) -> Option<U256> {
+    pub(super) fn price(&self) -> Option<U256> {
         let scale = U256::from(SHARE);
         let half = self.shares / U256::from(2);
         let paid =
