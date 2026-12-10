@@ -553,9 +553,19 @@ impl Chain {
     }
 }
 
+/// Route the services' traces to the test's captured output, shown when a test fails, so an
+/// internal error is reported with its cause. `RUST_LOG` overrides the default filter.
+fn init_tracing() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,book_service=debug"));
+    // Only the first harness installs it; later calls find the global subscriber set.
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_test_writer().try_init();
+}
+
 impl Harness {
     /// Launch a chain and create a database named after `label`.
     pub(crate) async fn new(label: &str) -> Result<Self> {
+        init_tracing();
         let base_url = std::env::var("ORDERBOOK_TEST_DATABASE_URL")
             .context("set ORDERBOOK_TEST_DATABASE_URL to a disposable PostgreSQL database")?;
         let chain = Chain::new().await?;

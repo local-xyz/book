@@ -35,3 +35,4 @@ tempfile.workspace = true
 anyhow.workspace = true
 jsonrpsee = { workspace = true, features = ["http-client"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
